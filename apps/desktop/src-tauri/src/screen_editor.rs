@@ -45,6 +45,7 @@ pub struct Editor {
     region: Mutex<Option<Region>>,
     monitor: Mutex<Option<Region>>,
     image: Mutex<Vec<u8>>,
+    raw_image: Mutex<Option<image::RgbaImage>>,
     feedback: Mutex<serde_json::Value>,
 }
 impl Editor {
@@ -56,6 +57,7 @@ impl Editor {
         if let Ok(mut value)=self.docks.lock(){*value=Default::default();}
         if let Ok(mut value)=self.context.lock(){*value=None;}
         if let Ok(mut bytes)=self.image.lock(){bytes.clear();}
+        if let Ok(mut raw)=self.raw_image.lock(){*raw=None;}
         if let Ok(mut region)=self.region.lock(){*region=None;}
         if let Ok(mut monitor)=self.monitor.lock(){*monitor=None;}
         if let Ok(mut feedback)=self.feedback.lock(){*feedback=serde_json::json!({});}
@@ -528,14 +530,14 @@ pub fn open(
 ) -> Result<(), String> {
     open_with_image(app, source, rect, region, kind, None)
 }
-pub fn copy_immediately(
+pub fn copy_immediately_rgba(
     app: &tauri::AppHandle,
     source: &tauri::WebviewWindow,
     rect: Rect,
     region: Region,
-    original: Vec<u8>,
+    original: image::RgbaImage,
 ) -> Result<bool, String> {
-    let rounded = crate::screen_capture::rounded_image(&original, source.scale_factor().map_err(|e| e.to_string())?)?;
+    let rounded = crate::screen_capture::round_rgba(original.clone(), source.scale_factor().map_err(|e| e.to_string())?)?;
     // The clipboard is what the user waits for: hand it the pixels directly (no PNG
     // round trip), release the frozen desktop, and save the history copy afterwards.
     let copy = (|| -> Result<(), String> {
@@ -560,7 +562,7 @@ pub fn copy_immediately(
         });
     }
     if let Err(error) = copy {
-        open_with_image(app, source, rect, region, "image", Some(original))?;
+        open_with_rgba(app, source, rect, region, original)?;
         *session::editor(app,source.label())
             .feedback
             .lock()
@@ -568,6 +570,17 @@ pub fn copy_immediately(
         return Ok(false);
     }
     Ok(true)
+}
+pub(crate) fn open_with_rgba(
+    app: &tauri::AppHandle,
+    source: &tauri::WebviewWindow,
+    rect: Rect,
+    region: Region,
+    raw: image::RgbaImage,
+) -> Result<(), String> {
+    open_with_image(app, source, rect, region, "image", Some(Vec::new()))?;
+    *session::editor(app, source.label()).raw_image.lock().map_err(|_| "Editor ocupado")? = Some(raw);
+    Ok(())
 }
 pub(crate) fn open_with_image(
     app: &tauri::AppHandle,
@@ -630,6 +643,7 @@ pub(crate) fn open_with_image(
     *editor.region.lock().map_err(|_| "Editor ocupado")? = Some(region);
     *editor.monitor.lock().map_err(|_| "Editor ocupado")? = Some(monitor);
     *editor.image.lock().map_err(|_| "Editor ocupado")? = bytes;
+    *editor.raw_image.lock().map_err(|_| "Editor ocupado")? = None;
     *editor.context.lock().map_err(|_| "Editor ocupado")? = Some(ctx.clone());
     *editor.feedback.lock().map_err(|_| "Editor ocupado")? = serde_json::json!({});
     let [ink,tools,hud] = prepare_windows(app,source.label())?;
@@ -690,11 +704,18 @@ pub fn screen_editor_image(app: tauri::AppHandle, id: String) -> Result<tauri::i
     if context(&app, &id)?.kind != "image" {
         return Err("No hay una imagen activa".into());
     }
-    Ok(tauri::ipc::Response::new(session::editor(&app,&id)
-        .image
-        .lock()
-        .map_err(|_| "Editor ocupado")?
-        .clone()))
+    let editor = session::editor(&app, &id);
+    let cached = editor.image.lock().map_err(|_| "Editor ocupado")?.clone();
+    if !cached.is_empty() {
+        return Ok(tauri::ipc::Response::new(cached));
+    }
+    let raw = editor.raw_image.lock().map_err(|_| "Editor ocupado")?.clone();
+    if let Some(raw) = raw {
+        let png = crate::screen_capture::rgba_png(&raw)?;
+        *editor.image.lock().map_err(|_| "Editor ocupado")? = png.clone();
+        return Ok(tauri::ipc::Response::new(png));
+    }
+    Ok(tauri::ipc::Response::new(Vec::new()))
 }
 #[tauri::command]
 pub fn screen_editor_ready(
@@ -992,8 +1013,18 @@ pub async fn screen_image_export(
             return Err("Imagen no disponible".into());
         }
         let started=Instant::now();
-        let bytes=if bytes.is_empty() {session::editor(&app,&id).image.lock().map_err(|_|"Editor ocupado")?.clone()}else{bytes};
-        let rgba=crate::screen_capture::rounded_image(&bytes,ctx.scale)?;
+        let rgba = if bytes.is_empty() {
+            let editor = session::editor(&app, &id);
+            let raw = editor.raw_image.lock().map_err(|_| "Editor ocupado")?.clone();
+            if let Some(raw) = raw {
+                crate::screen_capture::round_rgba(raw, ctx.scale)?
+            } else {
+                let stored = editor.image.lock().map_err(|_| "Editor ocupado")?.clone();
+                crate::screen_capture::rounded_image(&stored, ctx.scale)?
+            }
+        } else {
+            crate::screen_capture::rounded_image(&bytes, ctx.scale)?
+        };
         if rgba.width() > 8192 || rgba.height() > 8192 {
             return Err("Imagen demasiado grande".into());
         }

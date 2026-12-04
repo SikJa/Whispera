@@ -10,8 +10,8 @@ use windows::Win32::{
     UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
     UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST,
-        STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_NCACTIVATE,
-        WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING,
+        STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING,
     },
 };
 #[derive(Deserialize)]
@@ -116,6 +116,17 @@ fn popup_styles(style: u32, extended: u32) -> (u32, u32) {
     (style, extended)
 }
 
+/// WS_EX_NOACTIVATE: showing or clicking the window never takes the keyboard from the
+/// application the user is dictating into, so the paste finds its field still focused.
+#[cfg(any(target_os = "windows", test))]
+const NO_ACTIVATE: u32 = 0x08000000;
+
+#[cfg(any(target_os = "windows", test))]
+fn extended_style(extended: u32, passive: bool) -> u32 {
+    let extended = popup_styles(0, extended).1;
+    if passive { extended | NO_ACTIVATE } else { extended }
+}
+
 #[cfg(target_os = "windows")]
 const SUBCLASS_ID: usize = 0x57535052;
 
@@ -126,7 +137,7 @@ unsafe extern "system" fn guard_popup(
     wparam: WPARAM,
     lparam: LPARAM,
     id: usize,
-    _data: usize,
+    passive: usize,
 ) -> LRESULT {
     // Native caption dragging can request non-client painting even without WS_CAPTION.
     // Keep Tao's activation handling, but tell DefWindowProc not to repaint the frame.
@@ -146,7 +157,7 @@ unsafe extern "system" fn guard_popup(
         let styles = &mut *(lparam.0 as *mut STYLESTRUCT);
         match wparam.0 as i32 {
             index if index == GWL_STYLE.0 => styles.styleNew = popup_styles(styles.styleNew, 0).0,
-            index if index == GWL_EXSTYLE.0 => styles.styleNew = popup_styles(0, styles.styleNew).1,
+            index if index == GWL_EXSTYLE.0 => styles.styleNew = extended_style(styles.styleNew, passive != 0),
             _ => {}
         }
     }
@@ -155,6 +166,32 @@ unsafe extern "system" fn guard_popup(
 
 #[cfg(target_os = "windows")]
 pub fn apply(window: &tauri::WebviewWindow) -> Result<(), String> {
+    apply_as(window, false, false)
+}
+
+/// A floating window that only shows state and takes clicks, never the keyboard.
+#[cfg(target_os = "windows")]
+pub fn apply_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
+    apply_as(window, true, false)
+}
+/// Shows a passive floating window via SWP_SHOWWINDOW|SWP_NOACTIVATE so tao's
+/// ShowWindow(SW_SHOW) never steals foreground focus from the target app.
+#[cfg(target_os = "windows")]
+pub fn show_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
+    apply_as(window, true, true)
+}
+#[cfg(target_os = "macos")]
+pub fn apply_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
+    apply(window)
+}
+#[cfg(target_os = "macos")]
+pub fn show_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
+    apply(window)?;
+    window.show().map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn apply_as(window: &tauri::WebviewWindow, passive: bool, show: bool) -> Result<(), String> {
     let window_copy = window.clone();
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     // Comctl32 subclass installation must run on the HWND's owning thread.
@@ -163,7 +200,7 @@ pub fn apply(window: &tauri::WebviewWindow) -> Result<(), String> {
             let result = window_copy
                 .hwnd()
                 .map_err(|e| e.to_string())
-                .and_then(|raw| apply_native(HWND(raw.0)));
+                .and_then(|raw| apply_native(HWND(raw.0), passive, show));
             let _ = send.send(result);
         })
         .map_err(|e| e.to_string())?;
@@ -171,15 +208,13 @@ pub fn apply(window: &tauri::WebviewWindow) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_native(hwnd: HWND) -> Result<(), String> {
+fn apply_native(hwnd: HWND, passive: bool, show: bool) -> Result<(), String> {
     unsafe {
-        if !SetWindowSubclass(hwnd, Some(guard_popup), SUBCLASS_ID, 0).as_bool() {
+        if !SetWindowSubclass(hwnd, Some(guard_popup), SUBCLASS_ID, usize::from(passive)).as_bool() {
             return Err("Could not protect floating window styles".into());
         }
-        let (style, extended) = popup_styles(
-            GetWindowLongPtrW(hwnd, GWL_STYLE) as u32,
-            GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32,
-        );
+        let style = popup_styles(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, 0).0;
+        let extended = extended_style(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32, passive);
         SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, extended as isize);
         // Disable non-client rendering and automatic Mica/Acrylic for this window only.
@@ -196,6 +231,10 @@ fn apply_native(hwnd: HWND) -> Result<(), String> {
             (&disabled as *const u32).cast(),
             4,
         );
+        let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE;
+        if show {
+            flags |= SWP_SHOWWINDOW;
+        }
         SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
@@ -203,7 +242,7 @@ fn apply_native(hwnd: HWND) -> Result<(), String> {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE,
+            flags,
         )
         .map_err(|e| e.to_string())?;
     }
@@ -229,5 +268,11 @@ mod tests {
         assert_ne!(ex & 0x80, 0);
         assert_ne!(ex & 0x00200000, 0);
         assert_eq!(popup_styles(0, 0).0 & 0x10000000, 0);
+    }
+    #[test]
+    fn only_passive_windows_refuse_activation() {
+        assert_eq!(extended_style(0x00240300, false) & NO_ACTIVATE, 0);
+        assert_ne!(extended_style(0x00240300, true) & NO_ACTIVATE, 0);
+        assert_eq!(extended_style(0x00240300, true) & !NO_ACTIVATE, popup_styles(0, 0x00240300).1);
     }
 }

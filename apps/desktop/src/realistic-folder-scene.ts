@@ -334,9 +334,11 @@ export function createRealisticFolderScene(canvas: HTMLCanvasElement, width: num
 
   let raf = 0, disposed = false, mode: RealisticFolderMode = 'idle';
   let origin = performance.now(), offset = 0, t = 0;
+  const isHidden = () => typeof document !== 'undefined' && document.hidden;
   const clock = () => (performance.now() - origin) / 1000;
   const rest = () => { t = 0; raf = 0; draw(0, 0); };
   const frame = () => {
+    if (disposed || isHidden()) { raf = 0; return; }
     const sec = clock();
     if (mode === 'listening') t = Math.min(LISTEN_HOLD, offset + sec / CYCLE);
     else if (mode === 'transcribing' || mode === 'demo') t = ((offset + sec / CYCLE) % 1);
@@ -347,6 +349,21 @@ export function createRealisticFolderScene(canvas: HTMLCanvasElement, width: num
     draw(sec, t);
     raf = requestAnimationFrame(frame);
   };
+  const onVisibility = () => {
+    if (disposed) return;
+    if (isHidden()) {
+      cancelAnimationFrame(raf); raf = 0;
+      return;
+    }
+    if (!raf && !reducedMotion && mode !== 'idle') {
+      origin = performance.now();
+      offset = t;
+      frame();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibility);
+  }
   const setMode = (next: RealisticFolderMode) => {
     if (disposed || next === mode) return;
     const previous = mode, at = t;
@@ -366,7 +383,7 @@ export function createRealisticFolderScene(canvas: HTMLCanvasElement, width: num
     } else {
       offset = 0;
     }
-    frame();
+    if (!isHidden()) frame();
   };
   // Compile every shader up front. Waveform, halo, sparkles and the new sheet are hidden at rest,
   // so three.js would otherwise compile them on the first recording frame and stall ~60 ms.
@@ -403,6 +420,9 @@ export function createRealisticFolderScene(canvas: HTMLCanvasElement, width: num
     },
     dispose() {
       disposed = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
       cancelAnimationFrame(raf);
       stitches.dispose(); mark.dispose();
       disposables.forEach(item => item.dispose());

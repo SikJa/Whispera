@@ -45,7 +45,7 @@ await nativeListen('library-open',()=>{
   else useStore.getState().setOpen(true);
 });
 await nativeListen('library-close',()=>void closePanel().catch(()=>{}));
-await nativeListen('library-changed',()=>void refresh().catch(()=>{}));
+await nativeListen('library-changed',()=>{if(useStore.getState().open)void refresh().catch(()=>{});});
 await nativeListen('tauri://drag-drop',async({payload}:any)=>{
   const point=payload.position;
   const element=document.elementFromPoint(point.x/devicePixelRatio,point.y/devicePixelRatio);
@@ -59,10 +59,29 @@ await nativeListen('tauri://drag-drop',async({payload}:any)=>{
   useStore.getState().setInternalDragReq(null);emit('DragEnd');
 });
 const ready=setInterval(()=>{if(useStore.getState().hydrated){useStore.getState().setOpen(true);clearInterval(ready);}},50);
-setInterval(async()=>{if(busy)return;busy=true;try{await refresh();}catch(e){toast(String(e));}finally{busy=false;}},1500);
+// The shelf lives hidden for as long as Whispera runs. Its timers only run while it
+// is open; closed, the native side reports the pointer when it reaches the edge.
 let cursorBusy=false;
-setInterval(async()=>{if(cursorBusy)return;cursorBusy=true;try{const point=await invoke('library_cursor');if(point&&typeof point.x==='number')emit('CursorEdge',point);}catch{}finally{cursorBusy=false;}},100);
-setInterval(()=>{if(useStore.getState().open)void surface.sync().catch(surfaceError);},100);
+const whileOpen:[()=>void,number][]=[
+  [async()=>{if(busy)return;busy=true;try{await refresh();}catch(e){toast(String(e));}finally{busy=false;}},1500],
+  [async()=>{if(cursorBusy)return;cursorBusy=true;try{const point=await invoke('library_cursor');if(point&&typeof point.x==='number')emit('CursorEdge',point);}catch{}finally{cursorBusy=false;}},100],
+  [()=>{void surface.sync().catch(surfaceError);},100],
+];
+let openTimers:ReturnType<typeof setInterval>[]=[];
+const syncTimers=(open:boolean)=>{
+  if(open===(openTimers.length>0))return;
+  if(open){void refresh().catch(()=>{});openTimers=whileOpen.map(([run,period])=>setInterval(run,period));}
+  else{openTimers.forEach(clearInterval);openTimers=[];}
+};
+useStore.subscribe(next=>syncTimers(next.open));
+syncTimers(useStore.getState().open);
+let approached=0;
+await nativeListen('library-cursor',({payload}:any)=>{
+  if(useStore.getState().open||!payload||typeof payload.x!=='number')return;
+  // The pointer is heading for the shelf: have its content current before it opens.
+  if(Date.now()-approached>1500){approached=Date.now();void refresh().catch(()=>{});}
+  emit('CursorEdge',payload);
+});
 let nativeDragInFlight=false;
 api.startDrag=(req:any)=>{
   if(nativeDragInFlight)return;

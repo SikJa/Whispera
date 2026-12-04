@@ -52,6 +52,7 @@ mod platform {
             let _ = std::thread::Builder::new()
                 .name("whispera-input-focus".into())
                 .spawn(move || unsafe {
+                    crate::boost_current_thread();
                     if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
                         return;
                     }
@@ -65,6 +66,7 @@ mod platform {
                     let mut pending = HashMap::<u64, Field>::new();
                     let mut tokens = VecDeque::new();
                     let mut next_token = 0u64;
+                    let mut last_seen: Option<(isize, isize)> = None;
                     loop {
                         let request = match receiver.recv_timeout(Duration::from_millis(250)) {
                             Ok(request) => Some(request),
@@ -73,7 +75,8 @@ mod platform {
                         };
                         // Focus checks must not wait behind another scan of the foreground field.
                         if !matches!(&request, Some(Request::Focus(..))) {
-                            remember(&automation, &mut recent, &mut order);
+                            let force = matches!(&request, Some(Request::Capture(..)));
+                            remember(&automation, &mut recent, &mut order, &mut last_seen, force);
                         }
                         match request {
                             Some(Request::Capture(hwnd, pid, reply)) => {
@@ -146,6 +149,8 @@ mod platform {
         automation: &IUIAutomation,
         recent: &mut HashMap<isize, Field>,
         order: &mut VecDeque<isize>,
+        last_seen: &mut Option<(isize, isize)>,
+        force: bool,
     ) {
         let hwnd = GetForegroundWindow();
         let mut pid = 0;
@@ -153,6 +158,25 @@ mod platform {
         if thread == 0 || pid == std::process::id() {
             return;
         }
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(thread, &mut info).is_err()
+            || GetForegroundWindow() != hwnd
+            || !IsWindow(Some(info.hwndFocus)).as_bool()
+            || (info.hwndFocus != hwnd && !IsChild(hwnd, info.hwndFocus).as_bool())
+        {
+            return;
+        }
+        // Skip cross-process UIA calls on idle ticks while the foreground window
+        // and its focused HWND have not changed; Capture still forces a fresh read
+        // for apps like browsers where multiple inputs share one HWND.
+        let current = (hwnd.0 as isize, info.hwndFocus.0 as isize);
+        if !force && *last_seen == Some(current) {
+            return;
+        }
+        *last_seen = Some(current);
         let Ok(element) = automation.GetFocusedElement() else {
             return;
         };
@@ -170,15 +194,7 @@ mod platform {
         {
             return;
         }
-        let mut info = GUITHREADINFO {
-            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        if GetGUIThreadInfo(thread, &mut info).is_err()
-            || GetForegroundWindow() != hwnd
-            || !IsWindow(Some(info.hwndFocus)).as_bool()
-            || (info.hwndFocus != hwnd && !IsChild(hwnd, info.hwndFocus).as_bool())
-        {
+        if GetForegroundWindow() != hwnd {
             return;
         }
         let key = hwnd.0 as isize;

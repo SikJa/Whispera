@@ -46,6 +46,18 @@ fn clipboard_sequence() -> Option<u64> {
     #[cfg(target_os = "macos")]
     { clipboard::sequence() }
 }
+/// A paste in flight needs the clipboard to itself: a second reader holding it open
+/// makes the target application's own read fail. Collection resumes afterwards.
+static HELD_UNTIL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+pub(crate) fn hold_collection(duration: Duration) {
+    if let Ok(mut held) = HELD_UNTIL.lock() {
+        *held = Some(std::time::Instant::now() + duration);
+    }
+}
+fn collection_held() -> Option<Duration> {
+    let until = (*HELD_UNTIL.lock().ok()?)?;
+    until.checked_duration_since(std::time::Instant::now()).filter(|left| !left.is_zero())
+}
 pub(crate) fn suppress_clipboard(app: &tauri::AppHandle) {
     // Never hold this mutex while dispatching AppKit work to the main thread.
     suppress_clipboard_sequence(app, clipboard_sequence());
@@ -400,13 +412,20 @@ pub fn start(app: &tauri::AppHandle) {
     }
     #[cfg(windows)]
     let clipboard_events=app.get_webview_window("main").map(|w|crate::clipboard_events::subscribe(&w));
+    #[cfg(windows)]
+    watch_edge(app.clone());
     let app = app.clone();
     std::thread::spawn(move || {
         let mut maintenance=std::time::Instant::now()-Duration::from_secs(3600);
         loop {
             #[cfg(windows)]
-            if let Some(events)=&clipboard_events {let _=events.recv_timeout(Duration::from_millis(750));}
-            else {std::thread::sleep(Duration::from_millis(750));}
+            if let Some(events)=&clipboard_events {
+                // WM_CLIPBOARDUPDATE wakes us immediately on clipboard changes; a 5 s fallback
+                // still drains incoming files and runs hourly maintenance without hammering SQLite.
+                let _=events.recv_timeout(Duration::from_secs(5));
+            } else {
+                std::thread::sleep(Duration::from_millis(750));
+            }
             #[cfg(not(windows))]
             std::thread::sleep(Duration::from_millis(750));
             if maintenance.elapsed()>=Duration::from_secs(3600) {
@@ -452,6 +471,9 @@ pub fn start(app: &tauri::AppHandle) {
             if config["captureGlobal"].as_bool().unwrap_or(false)
                 && !config["incognito"].as_bool().unwrap_or(false)
             {
+                while let Some(left) = collection_held() {
+                    std::thread::sleep(left.min(Duration::from_millis(50)));
+                }
                 for attempt in 0..4 {
                     if collect(&app).is_ok(){break;}
                     std::thread::sleep(Duration::from_millis(15*(attempt+1)));
@@ -927,6 +949,7 @@ pub(crate) fn hide(app: &tauri::AppHandle) -> Result<(), String> {
         // A transparent webview must stop intercepting clicks before hiding.
         let input = window.set_ignore_cursor_events(true);
         let hidden = window.hide();
+        crate::set_webview_visible(&window, false);
         let _ = window.emit("library-close", ());
         input.and(hidden).map_err(|e| e.to_string())?;
     }
@@ -943,6 +966,7 @@ fn toggle(app: tauri::AppHandle) -> Result<(), String> {
             .lock()
             .map_err(|_| "Destino ocupado")? = paste::capture();
         app.state::<Library>().open_requested.store(true, std::sync::atomic::Ordering::SeqCst);
+        crate::set_webview_visible(&w, true);
         let _ = w.emit("library-open", ());
         // If the panel page is stuck (suspended renderer, lost event), reload it;
         // a fresh page opens itself once hydrated while the request is pending.
@@ -1008,6 +1032,7 @@ pub fn library_window(app: tauri::AppHandle, window: tauri::WebviewWindow, opera
             if !app.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("El panel ya se cerro".into());
             }
+            crate::set_webview_visible(&window, true);
             window.show().map_err(|e| e.to_string())?;
             window.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
             if !app.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1021,7 +1046,9 @@ pub fn library_window(app: tauri::AppHandle, window: tauri::WebviewWindow, opera
         "hide" => {
             app.state::<Library>().open_requested.store(false, std::sync::atomic::Ordering::SeqCst);
             let input = window.set_ignore_cursor_events(true);
-            input.and(window.hide())
+            let hidden = window.hide();
+            crate::set_webview_visible(&window, false);
+            input.and(hidden)
         },
         "focus" => window.set_focus(),
         _ => return Err("Accion invalida".into()),
@@ -1047,15 +1074,78 @@ pub fn library_cursor(
     };
     #[cfg(target_os = "macos")]
     let cursor = window.cursor_position().map_err(|e| e.to_string())?;
+    #[allow(unused_mut)]
     let mut value = json!({"x":(cursor.x-origin.x as f64)/scale,"y":(cursor.y-origin.y as f64)/scale,"displayWidth":size.width as f64/scale,"displayHeight":size.height as f64/scale,"stickPosition":settings(&app.state::<Store>())?["stickPosition"]});
-    // The open panel stays until a click outside it. "clicked" (the low bit) also
-    // reports a click that started and ended between two polls.
     #[cfg(windows)]
-    {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
-        let states = [VK_LBUTTON, VK_RBUTTON].map(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } as u16);
-        value["down"] = json!(states.iter().any(|state| state & 0x8000 != 0));
-        value["clicked"] = json!(states.iter().any(|state| state & 0x0001 != 0));
-    }
+    pointer_buttons(&mut value);
     Ok(value)
+}
+// The open panel stays until a click outside it. "clicked" (the low bit) also
+// reports a click that started and ended between two polls.
+#[cfg(windows)]
+fn pointer_buttons(value: &mut Value) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    let states = [VK_LBUTTON, VK_RBUTTON].map(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } as u16);
+    value["down"] = json!(states.iter().any(|state| state & 0x8000 != 0));
+    value["clicked"] = json!(states.iter().any(|state| state & 0x0001 != 0));
+}
+/// Where the closed shelf waits for the pointer, in physical pixels.
+#[cfg(windows)]
+struct Edge { x: i32, y: i32, width: i32, height: i32, scale: f64, stick: String }
+#[cfg(windows)]
+impl Edge {
+    fn read(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> Option<Self> {
+        let config = settings(&app.state::<Store>()).ok()?;
+        if !config["hoverActivation"].as_bool().unwrap_or(false) { return None; }
+        let (origin, size) = (window.outer_position().ok()?, window.inner_size().ok()?);
+        Some(Self { x: origin.x, y: origin.y, width: size.width as i32, height: size.height as i32,
+            scale: window.scale_factor().ok()?, stick: config["stickPosition"].as_str().unwrap_or("left").to_owned() })
+    }
+    /// Wider than any trigger zone or edge hint the shelf draws.
+    fn near(&self, x: i32, y: i32) -> bool {
+        let band = (96. * self.scale) as i32;
+        let inside = x >= self.x - band && x <= self.x + self.width + band && y >= self.y - band && y <= self.y + self.height + band;
+        inside && match self.stick.as_str() {
+            "right" => x >= self.x + self.width - band,
+            "top" => y <= self.y + band,
+            _ => x <= self.x + band,
+        }
+    }
+}
+/// Watches for the pointer reaching the edge that opens the shelf on hover. The
+/// shelf's page used to ask for the pointer ten times a second for as long as
+/// Whispera ran; now nothing reaches the webview until the pointer is at that edge.
+/// Once open, the page tracks the pointer itself.
+#[cfg(windows)]
+fn watch_edge(app: tauri::AppHandle) {
+    let _ = std::thread::Builder::new().name("whispera-library-edge".into()).spawn(move || {
+        let mut edge: Option<Edge> = None;
+        let mut read = std::time::Instant::now() - Duration::from_secs(60);
+        let mut was_near = false;
+        loop {
+            // When hover-to-open is off, wake only once a second instead of ten times.
+            let delay = if edge.is_some() { 100 } else { 1000 };
+            std::thread::sleep(Duration::from_millis(delay));
+            if app.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst) { was_near = false; continue; }
+            let Some(window) = app.get_webview_window("library") else { continue; };
+            // Settings and monitors rarely change; the pointer is all that is read each time.
+            if read.elapsed() >= Duration::from_secs(2) {
+                edge = Edge::read(&app, &window);
+                read = std::time::Instant::now();
+            }
+            let Some(edge) = &edge else { was_near = false; continue; };
+            let mut point = windows::Win32::Foundation::POINT::default();
+            if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point) }.is_err() { continue; }
+            let near = edge.near(point.x, point.y);
+            // One more report after leaving lets the page cancel its pending open.
+            if near || was_near {
+                if near { crate::set_webview_visible(&window, true); }
+                let mut value = json!({"x":(point.x-edge.x) as f64/edge.scale,"y":(point.y-edge.y) as f64/edge.scale,
+                    "displayWidth":edge.width as f64/edge.scale,"displayHeight":edge.height as f64/edge.scale,"stickPosition":edge.stick});
+                pointer_buttons(&mut value);
+                let _ = app.emit_to("library", "library-cursor", value);
+            }
+            was_near = near;
+        }
+    });
 }

@@ -13,7 +13,8 @@ try{
  await page.addInitScript(()=>{
   const original=window.__TAURI_INTERNALS__.invoke;
   window.__TAURI_INTERNALS__.invoke=async(command,args)=>{
-   if(command==='screen_pending')return [{id:'test-pending',error:'Encoder agotado. Microfono conservado en Audios pendientes.'}];
+   if(command==='screen_pending')return window.discarded?[]:[{id:'test-pending',error:'Encoder agotado',bytes:5242880,modified:1796000000}];
+   if(command==='screen_pending_discard'){window.calls.push({command,args});window.discarded=true;return null;}
    return original(command,args);
   };
  });
@@ -24,7 +25,15 @@ try{
   await pending.waitFor();
   await pending.getByRole('button',{name:'Ver originales',exact:true}).click();
   assert.ok(await page.evaluate(()=>window.calls.some(c=>c.command==='screen_pending_reveal'&&c.args.id==='test-pending')));
+  assert.match(await pending.innerText(),/5\.0 MB/);
+  assert.doesNotMatch(await pending.innerText(),/[A-Z]:\\/,'no folder paths in the list');
  }
+ const pending=page.getByRole('region',{name:'Videos pendientes de recuperación'});
+ await pending.getByRole('button',{name:'Descartar',exact:true}).click();
+ assert.ok(!await page.evaluate(()=>window.calls.some(c=>c.command==='screen_pending_discard')),'discarding asks first');
+ await pending.getByRole('button',{name:'Borrar originales',exact:true}).click();
+ await pending.waitFor({state:'detached'});
+ assert.ok(await page.evaluate(()=>window.calls.some(c=>c.command==='screen_pending_discard'&&c.args.id==='test-pending')));
  assert.deepEqual(errors,[]);
- console.log('PASS: failed video remains discoverable after reload, with original-file action. Silent headless; native IPC mocked.');
+ console.log('PASS: failed video remains discoverable after reload, with original-file and confirmed discard actions. Silent headless; native IPC mocked.');
 }finally{await browser.close();await server?.close();}

@@ -90,6 +90,11 @@ pub fn start(app: &tauri::AppHandle) {
                 .get::<Settings>("settings")
                 .map(|s| s.watchdog)
                 .unwrap_or(false);
+            // Skip main-thread visibility queries across all windows when the watchdog is off.
+            if !enabled {
+                visible.clear();
+                continue;
+            }
             let occupied = busy(&app.state::<Engine>().recorder.snapshot().phase)
                 || crate::screen::busy(&app)
                 || app

@@ -15,7 +15,40 @@ pub struct Microphone {
 }
 
 #[derive(Serialize)]
-pub struct PendingVideo { pub id: String, pub error: String }
+pub struct PendingVideo {
+    pub id: String,
+    pub error: String,
+    /// Size of the originals a recovery can still use.
+    pub bytes: u64,
+    /// Unix seconds of the failure note.
+    pub modified: u64,
+}
+
+/// Bytes of video and audio left in a session (its parts included). Logs, format
+/// notes and the failure note alone leave nothing to rebuild a video from.
+pub fn originals(session: &Path) -> u64 {
+    fn scan(directory: &Path, depth: u8) -> u64 {
+        let Ok(entries) = fs::read_dir(directory) else { return 0; };
+        entries.filter_map(Result::ok).map(|entry| {
+            let path = entry.path();
+            match entry.metadata() {
+                Ok(metadata) if metadata.is_dir() && depth > 0 => scan(&path, depth - 1),
+                Ok(metadata) if metadata.is_file() && path.extension().and_then(|e| e.to_str())
+                    .is_some_and(|e| ["mkv", "mp4", "pcm", "wav"].contains(&e.to_ascii_lowercase().as_str())) => metadata.len(),
+                _ => 0,
+            }
+        }).sum()
+    }
+    scan(session, 1)
+}
+
+/// What failed, without the folder paths older notes embedded in their text.
+fn reason(note: &str) -> String {
+    let line = note.lines().next().unwrap_or("").trim();
+    let line = line.split(" Recuperacion:").next().unwrap_or(line);
+    let line = line.split(" Revisa ").next().unwrap_or(line);
+    line.trim().trim_end_matches('.').to_owned()
+}
 
 pub fn pending(root: &Path) -> Result<Vec<PendingVideo>, String> {
     if !root.exists() { return Ok(Vec::new()); }
@@ -24,11 +57,32 @@ pub fn pending(root: &Path) -> Result<Vec<PendingVideo>, String> {
         if !entry.file_type().is_ok_and(|t| t.is_dir()) { continue; }
         let id = entry.file_name().to_string_lossy().into_owned();
         if uuid::Uuid::parse_str(&id).is_err() { continue; }
-        if let Ok(error) = fs::read_to_string(entry.path().join("recovery-error.txt")) {
-            entries.push(PendingVideo { id, error });
-        }
+        let note = entry.path().join("recovery-error.txt");
+        let Ok(error) = fs::read_to_string(&note) else { continue; };
+        let bytes = originals(&entry.path());
+        // Nothing to recover: retention removes the folder, the list never shows it.
+        if bytes == 0 { continue; }
+        let modified = fs::metadata(&note).and_then(|m| m.modified()).ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |elapsed| elapsed.as_secs());
+        entries.push(PendingVideo { id, error: reason(&error), bytes, modified });
     }
+    entries.sort_by(|a, b| b.modified.cmp(&a.modified));
     Ok(entries)
+}
+
+/// Deletes a failed session the user no longer wants to recover.
+pub fn discard(root: &Path, id: &str) -> Result<(), String> {
+    uuid::Uuid::parse_str(id).map_err(|_| "Identificador invalido")?;
+    let folder = root.join(id);
+    if !folder.join("recovery-error.txt").is_file() { return Err("Recuperacion no disponible".into()); }
+    let metadata = fs::symlink_metadata(&folder).map_err(|e| e.to_string())?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() { return Err("Sesion de video inesperada".into()); }
+    let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
+    if folder.canonicalize().map_err(|e| e.to_string())?.parent() != Some(canonical_root.as_path()) {
+        return Err("Sesion de video fuera de la carpeta esperada".into());
+    }
+    fs::remove_dir_all(&folder).map_err(|e| e.to_string())
 }
 
 pub fn remember_microphone(part: &Path, rate: u32, channels: u16) -> Result<(), String> {
@@ -165,6 +219,30 @@ mod tests {
         fs::write(session.join("recovery-error.txt"), "Encoder timeout").unwrap();
         assert_eq!(pending(&root).unwrap()[0].id, id);
         assert_eq!(pending(&root).unwrap()[0].error, "Encoder timeout");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn sessions_without_originals_are_not_pending_and_notes_hide_paths() {
+        let root = std::env::temp_dir().join(format!("whispera-finalize-{}", uuid::Uuid::new_v4()));
+        let empty = root.join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&empty).unwrap();
+        fs::write(empty.join("recovery-error.txt"), "El audio no pudo escribirse a tiempo").unwrap();
+        fs::write(empty.join("capture.log"), "log").unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let kept = root.join(&id);
+        fs::create_dir_all(kept.join("part-0000")).unwrap();
+        fs::write(kept.join("part-0000").join("video.mkv"), [0u8; 10]).unwrap();
+        fs::write(kept.join("recovery-error.txt"),
+            format!("El audio no pudo escribirse a tiempo. Recuperacion: {}\nOriginales en {}", kept.display(), kept.display())).unwrap();
+        let listed = pending(&root).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].id.as_str(), listed[0].bytes), (id.as_str(), 10));
+        assert_eq!(listed[0].error, "El audio no pudo escribirse a tiempo");
+        assert_eq!(reason("No se pudo capturar la pantalla. Revisa C:\\x\\capture.log"), "No se pudo capturar la pantalla");
+        assert!(discard(&root, "../outside").is_err());
+        assert!(discard(&root, &uuid::Uuid::new_v4().to_string()).is_err());
+        discard(&root, &id).unwrap();
+        assert!(!kept.exists() && pending(&root).unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 }

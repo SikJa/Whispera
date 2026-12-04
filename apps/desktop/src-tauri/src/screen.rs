@@ -227,7 +227,7 @@ pub(crate) fn place_window(window: &tauri::WebviewWindow, region: Region) -> Res
 fn hide_selectors(app: &tauri::AppHandle, screen: &Screen) {
     screen.selection_ready.store(false, Ordering::SeqCst);
     if let Ok(mut started) = screen.selection_started.lock() { *started = None; }
-    screen.frozen_generation.fetch_add(1,Ordering::SeqCst);
+    let generation = screen.frozen_generation.fetch_add(1, Ordering::SeqCst) + 1;
     if let Ok(mut ready)=screen.frozen_ready.lock(){ready.clear();}
     if let Ok(mut snapshots) = screen.snapshots.lock() { snapshots.clear(); }
     release_escape(app, screen.secondary);
@@ -246,7 +246,11 @@ fn hide_selectors(app: &tauri::AppHandle, screen: &Screen) {
                     std::thread::sleep(std::time::Duration::from_millis(120));
                     let screen=session::screen(&app,window.label());
                     // A new selection may already be showing this window again.
-                    if screen.frozen_ready.lock().map(|r|!r.contains(window.label())).unwrap_or(false) {let _=window.hide();}
+                    if screen.frozen_generation.load(Ordering::SeqCst) == generation
+                        && screen.frozen_ready.lock().map(|r|!r.contains(window.label())).unwrap_or(false)
+                    {
+                        let _=window.hide();
+                    }
                 });
             } else {let _ = window.hide();}
         }
@@ -276,7 +280,7 @@ fn release_escape(app: &tauri::AppHandle, secondary: bool) {
 pub fn escape(app: &tauri::AppHandle) -> Result<(), String> {
     if app.state::<session::ImageCapture>().screen.busy(){return cancel_selection_for(app.clone(), "image-session");}
     let screen = app.state::<Screen>();
-    let _gate = screen.gate.lock().map_err(|_| "Video ocupado")?;
+    let gate = screen.gate.lock().map_err(|_| "Video ocupado")?;
     // One Esc must never end a recording by accident: the first press asks for
     // a second one within two seconds. The HUD stop button and shortcut still work.
     {
@@ -299,7 +303,7 @@ pub fn escape(app: &tauri::AppHandle) -> Result<(), String> {
             state.notice.clear();
         }
     }
-    stop_locked(app, &screen)?;
+    stop_locked(app, &screen, gate)?;
     let mut state = screen.state.lock().map_err(|_| "Estado ocupado")?;
     if ["selecting", "editing"].contains(&state.phase.as_str()) {
         state.phase = "idle".into();
@@ -515,9 +519,21 @@ fn select_locked(app: &tauri::AppHandle, screen: &Screen, kind: &str) -> Result<
     let mut snapshots = std::collections::HashMap::new();
     if kind == "image" {
         #[cfg(windows)]
-        let _exclude = if !screen.secondary {app.get_webview_window("screen-ink")} else {None}
+        let ink_visible = if !screen.secondary {
+            app.get_webview_window("screen-ink")
+                .filter(|w| w.is_visible().unwrap_or(false))
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let _exclude = ink_visible
+            .as_ref()
             .map(|w| w.hwnd().map_err(|e| e.to_string()).and_then(|h| crate::screen_capture::InkExclusion::new(windows::Win32::Foundation::HWND(h.0))))
             .transpose()?;
+        #[cfg(windows)]
+        let flush_dwm = ink_visible.is_some();
+        #[cfg(not(windows))]
+        let flush_dwm = false;
         let mut regions=Vec::new();
         for monitor in monitors.iter() {
             #[cfg(windows)]
@@ -529,7 +545,7 @@ fn select_locked(app: &tauri::AppHandle, screen: &Screen, kind: &str) -> Result<
         // Freeze every monitor at once: one after another, each waited for its own
         // vsync and copy, a large part of the time before the selector appears.
         let frames=std::thread::scope(|scope| {
-            let jobs:Vec<_>=regions.iter().map(|&region| scope.spawn(move || crate::screen_capture::freeze(region))).collect();
+            let jobs:Vec<_>=regions.iter().map(|&region| scope.spawn(move || crate::screen_capture::freeze_with_flush(region, flush_dwm))).collect();
             jobs.into_iter().map(|job| job.join().unwrap_or_else(|_| Err("No se pudo congelar la pantalla".into()))).collect::<Result<Vec<_>,String>>()
         })?;
         for (index, frame) in frames.into_iter().enumerate() {
@@ -564,14 +580,15 @@ fn select_locked(app: &tauri::AppHandle, screen: &Screen, kind: &str) -> Result<
                 .map_err(|e| e.to_string())?;
             protect(&window)?;
             #[cfg(windows)]
-            {
-            window
-                .set_position(*monitor.position())
-                .map_err(|e| e.to_string())?;
-            window
-                .set_size(*monitor.size())
-                .map_err(|e| e.to_string())?;
-            }
+            let monitor_region = Region {
+                x: monitor.position().x,
+                y: monitor.position().y,
+                width: monitor.size().width,
+                height: monitor.size().height,
+                ..Default::default()
+            };
+            #[cfg(windows)]
+            place_window(&window, monitor_region)?;
             #[cfg(target_os = "macos")]
             place_window(&window, crate::screen_capture::macos::monitor_region(monitor)?)?;
             session::emit_window(&window,"screen-reset", kind)
@@ -583,10 +600,7 @@ fn select_locked(app: &tauri::AppHandle, screen: &Screen, kind: &str) -> Result<
                 frozen.set_focusable(false).map_err(|e|e.to_string())?;
                 frozen.set_ignore_cursor_events(false).map_err(|e|e.to_string())?;
                 #[cfg(windows)]
-                {
-                    frozen.set_position(*monitor.position()).map_err(|e|e.to_string())?;
-                    frozen.set_size(*monitor.size()).map_err(|e|e.to_string())?;
-                }
+                place_window(&frozen, monitor_region)?;
                 #[cfg(target_os = "macos")]
                 place_window(&frozen, crate::screen_capture::macos::monitor_region(monitor)?)?;
                 protect(&frozen)?;
@@ -661,9 +675,7 @@ pub fn warm_selectors(app: &tauri::AppHandle) -> Result<(), String> {
     if screen.busy() { return Ok(()); }
     for (index, _) in app.available_monitors().map_err(|e| e.to_string())?.iter().enumerate() {
         selector_window(app, &format!("{}select-{index}",if screen.secondary {"image-"}else{"screen-"}))?;
-        selector_window(app, &format!("image-select-{index}"))?;
         selector_window(app, &format!("screen-freeze-{index}"))?;
-        selector_window(app, &format!("image-freeze-{index}"))?;
     }
     // The editor ink, tools and HUD windows too: building them when a quick first
     // selection is released was the slowest part of the first capture.
@@ -1029,12 +1041,11 @@ pub async fn screen_start(
         }
         show_indicator(&window, rect, &kind)?;
         if kind == "image" {
-            let bytes = {
+            let rgba = {
                 let snapshots = screen.snapshots.lock().map_err(|_| "Captura ocupada")?;
                 let frame = snapshots.get(window.label()).ok_or("La imagen de seleccion ya no esta disponible")?;
-                let cropped = frame.crop_png(region)?;
                 // Keep every monitor frozen until this image editor is closed.
-                cropped
+                frame.crop_rgba(region)?
             };
             let _=app.state::<Store>().event(&format!("Captura imagen: recorte preparado en {} ms",editor_started.elapsed().as_millis()));
             screen.state.lock().map_err(|_| "Estado ocupado")?.phase = "editing".into();
@@ -1043,7 +1054,7 @@ pub async fn screen_start(
                 .get("screen_preferences")
                 .unwrap_or_default();
             if preferences.image_auto_copy {
-                match crate::screen_editor::copy_immediately(&app, &window, rect, region, bytes) {
+                match crate::screen_editor::copy_immediately_rgba(&app, &window, rect, region, rgba) {
                     Ok(true) => {
                         hide_selectors(&app, &screen);
                         *screen.state.lock().map_err(|_| "Estado ocupado")? = Status {
@@ -1062,7 +1073,7 @@ pub async fn screen_start(
                 }
                 return Ok(());
             }
-            if let Err(error) = crate::screen_editor::open_with_image(&app, &window, rect, region, "image", Some(bytes)) {
+            if let Err(error) = crate::screen_editor::open_with_rgba(&app, &window, rect, region, rgba) {
                 hide_selectors(&app, &screen);
                 screen.state.lock().map_err(|_| "Estado ocupado")?.phase = "error".into();
                 report_image_error(&app, error.clone());
@@ -1103,6 +1114,9 @@ pub async fn screen_start(
             let recovery_binary = binary.clone();
             capture(region, prefs, binary, dir, state.clone(), stop_rx, ready, transcribe_microphone);
             let mut failed = state.lock().map(|s| s.phase == "error").unwrap_or(false);
+            // The capture ended on its own: its frame, tools and Escape must go
+            // away even when the recovery below leaves the session idle.
+            let ended_with_error = failed;
             // A failed part usually still has its video and audio on disk: rebuild it
             // right away so the video and its transcript reach the library as usual.
             if failed && recovery_dir.join("recovery-error.txt").is_file() {
@@ -1124,7 +1138,7 @@ pub async fn screen_start(
                     }
                 }
             }
-            if failed && transcribe_microphone {
+            if failed && transcribe_microphone && crate::capture_finalize::originals(&recovery_dir) > 0 {
                 let engine = history_app.state::<crate::engine::Engine>();
                 let recovery = crate::capture_finalize::preserve_microphone(&recovery_dir, &engine.recorder.root);
                 let note = match recovery {
@@ -1162,12 +1176,13 @@ pub async fn screen_start(
                     let _ = history_app.state::<Store>().event(&error);
                 }
             }
-            if let Ok(status) = state.lock() {
-                if status.phase == "error" {
-                    let _ = history_app.state::<Store>().event(&status.error);
-                    let screen = history_app.state::<Screen>();
-                    if screen.frozen_generation.load(Ordering::SeqCst) == startup_generation { hide_selectors(&history_app, &screen); }
-                }
+            let error = state.lock().ok().filter(|status| status.phase == "error").map(|status| status.error.clone());
+            if let Some(error) = &error {
+                let _ = history_app.state::<Store>().event(error);
+            }
+            if ended_with_error {
+                let screen = history_app.state::<Screen>();
+                if screen.frozen_generation.load(Ordering::SeqCst) == startup_generation { hide_selectors(&history_app, &screen); }
             }
         });
         let startup_directory = active_directory.clone();
@@ -1213,14 +1228,18 @@ pub async fn screen_start(
 }
 pub fn stop(app: &tauri::AppHandle) -> Result<(), String> {
     let screen = app.state::<Screen>();
-    let _gate = screen.gate.lock().map_err(|_| "Video ocupado")?;
-    stop_locked(app, &screen)
+    let gate = screen.gate.lock().map_err(|_| "Video ocupado")?;
+    stop_locked(app, &screen, gate)
 }
-fn stop_locked(app: &tauri::AppHandle, screen: &Screen) -> Result<(), String> {
+fn stop_locked(app: &tauri::AppHandle, screen: &Screen, gate: MutexGuard<'_, ()>) -> Result<(), String> {
     let active = screen.active.lock().map_err(|_| "Video ocupado")?.take();
     if let Some(active) = active {
         let status = screen.state.lock().map(|s| s.clone()).unwrap_or_default();
+        // The card must exist before the worker can finish, or it would stay "processing".
         if ["recording", "paused", "pausing", "resuming", "reframing"].contains(&status.phase.as_str()) {
+            if let Ok(mut state) = screen.state.lock() {
+                state.phase = "saving".into();
+            }
             if let Err(error) = crate::library::processing_video(&app.state::<Store>(), &active.directory, status.seconds) {
                 let _ = app.state::<Store>().event(&format!("No se pudo mostrar video pendiente: {error}"));
             }
@@ -1229,12 +1248,17 @@ fn stop_locked(app: &tauri::AppHandle, screen: &Screen) -> Result<(), String> {
         let _ = active.stop.send(CaptureControl::Stop);
         // The worker finalizes the MP4 without keeping the capture UI visible.
         hide_selectors(app, screen);
+        // Release the gate before joining so another shortcut press during "saving"
+        // sees the saving phase and is ignored instead of opening a new selector.
+        drop(gate);
         active
             .thread
             .join()
             .map_err(|_| "El motor de video se cerro inesperadamente")?;
+        return Ok(());
     }
     hide_selectors(app, screen);
+    drop(gate);
     Ok(())
 }
 #[tauri::command]
@@ -1313,9 +1337,9 @@ fn gated_action(screen: &Screen) -> Result<(MutexGuard<'_, ()>, ToggleAction), S
 }
 pub fn toggle(app: &tauri::AppHandle) -> Result<(), String> {
     let screen = app.state::<Screen>();
-    let (_gate, action) = gated_action(&screen)?;
+    let (gate, action) = gated_action(&screen)?;
     match action {
-        ToggleAction::Stop => stop_locked(app, &screen),
+        ToggleAction::Stop => stop_locked(app, &screen, gate),
         ToggleAction::Cancel => cancel_selection_locked(app, &screen),
         ToggleAction::Wait => Ok(()),
         ToggleAction::Select => select_locked(app, &screen, "video"),
@@ -1332,14 +1356,23 @@ pub(crate) fn copy_file(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("Video conservado, pero no se pudo copiar: {e}"))
 }
 #[tauri::command]
-pub fn screen_copy(screen: State<Screen>, app: tauri::AppHandle) -> Result<(), String> {
-    let mut state = screen.state.lock().map_err(|_| "Estado ocupado")?;
-    if state.path.is_empty() {
-        return Err("Todavia no hay un video".into());
-    }
-    crate::video_transcript::copy_files(&app, &[PathBuf::from(&state.path)])?;
-    state.copied = true;
-    Ok(())
+pub async fn screen_copy(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let screen = app.state::<Screen>();
+        let path = screen.state.lock().map_err(|_| "Estado ocupado")?.path.clone();
+        if path.is_empty() {
+            return Err("Todavia no hay un video".into());
+        }
+        crate::video_transcript::copy_files(&app, &[PathBuf::from(&path)])?;
+        if let Ok(mut state) = screen.state.lock() {
+            if state.path == path {
+                state.copied = true;
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 pub fn screen_reveal(screen: State<Screen>) -> Result<(), String> {
@@ -1552,6 +1585,8 @@ impl AudioTrack {
 // One capture part: copy the video stream and mix the raw PCM tracks into AAC.
 fn mux_command(binary: &Path, video: &Path, tracks: &[(PathBuf, u32, u16)], output: &Path, log: &Path) -> Result<Command, String> {
     let mut mux = command(binary);
+    #[cfg(windows)]
+    mux.creation_flags(0x08000000 | 0x00004000);
     mux.args(["-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(video);
     for (path, rate, channels) in tracks {
         mux.args(["-f", "s16le", "-ar", &rate.to_string(), "-ac", &channels.to_string(), "-i"]).arg(path);
@@ -1644,7 +1679,7 @@ fn finish_process(child: &mut Child) -> Result<(), String> {
                 "El motor de video no respondio al detener; los originales se conservaron".into(),
             );
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 fn pcm_bytes(values:&[i16],bytes:&mut Vec<u8>) {
@@ -1686,17 +1721,18 @@ fn capture(
     ready: mpsc::Sender<Result<(), String>>,
     transcribe_microphone: bool,
 ) {
-    let result = (|| -> Result<Option<PathBuf>, String> {
+    let result = (|| -> Result<Option<(PathBuf, Vec<(PathBuf, u32, u16)>)>, String> {
         let output_size=((region.width+1)/2*2,(region.height+1)/2*2);
         let mut segments = Vec::new();
         let mut parts = Vec::new();
+        let mut mics = Vec::new();
         let mut elapsed = 0.;
         let mut cancelled = false;
         'capture: loop {
             let part = dir.join(format!("part-{:04}", parts.len()));
             fs::create_dir_all(&part).map_err(|e| e.to_string())?;
             parts.push(part.clone());
-            let (path, action, seconds) = record(
+            let (path, mic, action, seconds) = record(
                 region,
                 output_size,
                 prefs.clone(),
@@ -1711,6 +1747,9 @@ fn capture(
             elapsed += seconds;
             if let Some(path) = path {
                 segments.push(path);
+            }
+            if let Some(mic) = mic {
+                mics.push(mic);
             }
             match action {
                 CaptureControl::Cancel => {
@@ -1737,7 +1776,8 @@ fn capture(
             }
         }
         if cancelled {
-            cleanup_cancelled_session(&dir,&parts)?;
+            // A transient file lock (e.g. antivirus) must not turn a cancellation into an error.
+            let _ = cleanup_cancelled_session(&dir,&parts);
             return Ok(None);
         }
         state.lock().map_err(|_| "Estado ocupado")?.phase = "saving".into();
@@ -1754,22 +1794,30 @@ fn capture(
             }
         }
         state.lock().map_err(|_| "Estado ocupado")?.seconds = elapsed;
-        // Keep all microphone segments until the entire video is finalized.
-        for part in &parts {
-            if !part.join("speech-error.txt").exists() {
-                let _ = fs::remove_file(part.join("microphone.pcm"));
-            }
-        }
-        Ok(Some(output))
+        Ok(Some((output, mics)))
     })();
     match result {
-        Ok(Some(path)) => {
+        Ok(Some((path, mics))) => {
+            // Put the MP4 in the clipboard before preparing microphone speech WAVs
+            // so Ctrl+V works immediately instead of waiting on a third FFmpeg run.
             let copied = copy_file(&path);
             if let Ok(mut status) = state.lock() {
                 status.phase = "idle".into();
                 status.path = path.to_string_lossy().into();
                 status.copied = copied.is_ok();
                 status.error = copied.err().unwrap_or_default();
+            }
+            for (pcm, rate, channels) in mics {
+                match crate::video_transcript::prepare(&binary, &pcm, rate, channels) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&pcm);
+                    }
+                    Err(error) => {
+                        if let Some(parent) = pcm.parent() {
+                            let _ = fs::write(parent.join("speech-error.txt"), error);
+                        }
+                    }
+                }
             }
         }
         Ok(None) => {
@@ -1781,7 +1829,10 @@ fn capture(
             }
         }
         Err(e) => {
-            let _ = fs::write(dir.join("recovery-error.txt"), &e);
+            // A capture that never produced video or audio has nothing to recover.
+            if crate::capture_finalize::originals(&dir) > 0 {
+                let _ = fs::write(dir.join("recovery-error.txt"), &e);
+            }
             let _ = ready.send(Err(e.clone()));
             if let Ok(mut status) = state.lock() {
                 status.phase = "error".into();
@@ -1792,8 +1843,17 @@ fn capture(
 }
 
 #[tauri::command]
-pub fn screen_pending(app: tauri::AppHandle) -> Result<Vec<crate::capture_finalize::PendingVideo>, String> {
-    crate::capture_finalize::pending(&app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("screen-recordings"))
+pub async fn screen_pending(app: tauri::AppHandle) -> Result<Vec<crate::capture_finalize::PendingVideo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::capture_finalize::pending(
+            &app.path()
+                .app_local_data_dir()
+                .map_err(|e| e.to_string())?
+                .join("screen-recordings"),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1802,6 +1862,16 @@ pub fn screen_pending_reveal(app: tauri::AppHandle, id: String) -> Result<(), St
     let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("screen-recordings");
     if !crate::capture_finalize::pending(&root)?.iter().any(|p| p.id == id) { return Err("Recuperacion no disponible".into()); }
     crate::platform::reveal_path(&root.join(id))
+}
+
+#[tauri::command]
+pub async fn screen_pending_discard(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("screen-recordings");
+    let recording = app.state::<Screen>().active.lock().map_err(|_| "Video ocupado")?.as_ref()
+        .is_some_and(|active| active.directory.ends_with(&id));
+    if recording { return Err("Esa grabacion sigue en curso".into()); }
+    tauri::async_runtime::spawn_blocking(move || crate::capture_finalize::discard(&root, &id))
+        .await.map_err(|e| e.to_string())?
 }
 
 // Rebuilds a failed session from the originals it kept: finished part MP4s are
@@ -1894,7 +1964,7 @@ fn wait_encoder(child: &mut Child, seconds: f64) -> Result<(), String> {
             let _ = child.wait();
             return Err("La preparacion del MP4 tardo demasiado; originales conservados".into());
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -1909,11 +1979,27 @@ fn record(
     ready: &mpsc::Sender<Result<(), String>>,
     elapsed: f64,
     transcribe_microphone: bool,
-) -> Result<(Option<PathBuf>, CaptureControl, f64), String> {
+) -> Result<(Option<PathBuf>, Option<(PathBuf, u32, u16)>, CaptureControl, f64), String> {
     let video = dir.join("video.mkv");
+    // Encode on the graphics card when one is available: libx264 at 30 fps took enough
+    // CPU to make the whole desktop feel slow while recording. H.264 hardware encoders
+    // stop at 4096 px and NVENC rejects frames under ~145 px (the probe uses 256), so
+    // captures outside 256..=4096 keep the software encoder.
+    #[cfg(windows)]
+    let hardware = {
+        let fits=|side:u32|(256..=4096).contains(&side);
+        if fits(output_size.0)&&fits(output_size.1) {crate::replay::hardware_encoder(&binary).ok()} else {None}
+    };
+    #[cfg(target_os = "macos")]
+    let hardware: Option<String> = None;
+    let capture_command = |encoder: Option<&str>| -> Result<Command, String> {
     let log = File::create(dir.join("capture.log")).map_err(|e| e.to_string())?;
     let mut capture_command = command(&binary);
     #[cfg(windows)]
+    {
+    // Recording competes with whatever else keeps the machine busy; frames lost
+    // to a starved encoder cannot be recovered afterwards.
+    capture_command.creation_flags(0x08000000 | 0x00008000);
     capture_command.args([
             "-hide_banner",
             "-loglevel",
@@ -1941,23 +2027,14 @@ fn record(
             "-vf",
             &format!("pad=ceil(iw/2)*2:ceil(ih/2)*2,scale={}:{}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1",output_size.0,output_size.1,output_size.0,output_size.1),
         ]);
-    // Encode on the graphics card when one is available: libx264 at 30 fps took enough
-    // CPU to make the whole desktop feel slow while recording. H.264 hardware encoders
-    // stop at 4096 px and NVENC rejects frames under ~145 px (the probe uses 256), so
-    // captures outside 256..=4096 keep the software encoder.
-    #[cfg(windows)]
-    {
-        let fits=|side:u32|(256..=4096).contains(&side);
-        // Fall back to libx264 when the card cannot open a session right now (another
-        // recording or the replay buffer may hold the sessions it allows).
-        let encoder=(if fits(output_size.0)&&fits(output_size.1) {crate::replay::hardware_encoder(&binary).ok()} else {None})
-            .filter(|name|crate::replay::encoder_opens(&binary,name,output_size));
         match encoder {
-            Some(name) => capture_command.args(crate::replay::encoder_args(&name)),
+            Some(name) => capture_command.args(crate::replay::encoder_args(name)),
             None => capture_command.args(["-c:v","libx264","-preset","veryfast","-tune","zerolatency","-crf","18"]),
         };
         capture_command.args(["-pix_fmt","yuv420p","-flush_packets","1"]);
     }
+    #[cfg(target_os = "macos")]
+    let _ = encoder;
     #[cfg(target_os = "macos")]
     capture_command.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo",
         "-pixel_format", "bgra", "-video_size", &format!("{}x{}", region.width, region.height),
@@ -1967,9 +2044,10 @@ fn record(
     capture_command.arg(&video)
         .stdin(Stdio::piped())
         .stderr(Stdio::from(log));
-    // Open the audio only once the capture command is ready: choosing the hardware
-    // encoder runs FFmpeg probes that take seconds on a cold start, and nothing drains
-    // the audio queue meanwhile.
+    Ok(capture_command)
+    };
+    // Open the audio only once the encoder is chosen: its first probe runs FFmpeg for
+    // seconds on a cold start, and nothing drains the audio queue meanwhile.
     let mut tracks = Vec::new();
     if ["system", "both"].contains(&prefs.audio.as_str()) {
         tracks.push(AudioTrack::new(true, &dir)?);
@@ -1981,15 +2059,16 @@ fn record(
         let name = track.path.file_stem().and_then(|name| name.to_str()).unwrap_or("audio");
         crate::capture_finalize::remember_format(dir, name, track.rate, track.channels)?;
     }
-    let mut encoder = crate::encoder_job::Encoder::spawn(&mut capture_command)?;
-    let child = &mut encoder.child;
+    let mut encoder = crate::encoder_job::Encoder::spawn(&mut capture_command(hardware.as_deref())?)?;
     #[cfg(target_os = "macos")]
     let mut native_video = crate::screen_capture::macos::Video::start(region, (region.width, region.height),
-        child.stdin.take().ok_or("No se pudo abrir el codificador")?)?;
-    #[cfg(windows)]
-    let started = Instant::now();
-    #[cfg(target_os = "macos")]
-    let started = native_video.started;
+        encoder.child.stdin.take().ok_or("No se pudo abrir el codificador")?)?;
+    // The card can refuse a session it accepted when Whispera started (consumer cards
+    // cap concurrent sessions) or stall under load. Starting on it and falling back
+    // once costs nothing when it works; a trial encode before every start cost a
+    // second FFmpeg launch each time.
+    let mut software_fallback = hardware.is_some();
+    let mut launched = Instant::now();
     // Wait for FFmpeg to actually create output, rather than reporting a successful spawn.
     let mut queued_control = None;
     let startup = (|| -> Result<bool, String> {
@@ -2001,32 +2080,44 @@ fn record(
             }
             #[cfg(target_os = "macos")]
             native_video.error()?;
-            if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-                return Err(format!(
-                    "No se pudo capturar la pantalla. Revisa {}",
-                    dir.join("capture.log").display()
-                ));
-            }
             if fs::metadata(&video).map(|m| m.len() > 0).unwrap_or(false) {
                 return Ok(false);
             }
-            for track in &mut tracks {
-                track.drain(started)?;
+            let exited = encoder.child.try_wait().map_err(|e| e.to_string())?.is_some();
+            if software_fallback && (exited || launched.elapsed() > Duration::from_secs(3)) {
+                software_fallback = false;
+                let _ = encoder.child.kill();
+                let _ = encoder.child.wait();
+                let _ = fs::rename(dir.join("capture.log"), dir.join("capture-hardware.log"));
+                encoder = crate::encoder_job::Encoder::spawn(&mut capture_command(None)?)?;
+                launched = Instant::now();
+                continue;
             }
-            if started.elapsed() > Duration::from_secs(10) {
+            if exited {
+                return Err("No se pudo capturar la pantalla".into());
+            }
+            if launched.elapsed() > Duration::from_secs(10) {
                 return Err("La captura de pantalla no inicio a tiempo".into());
             }
-            std::thread::sleep(Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(10));
         }
     })();
+    let child = &mut encoder.child;
     let cancelled = match startup {
         Ok(cancelled) => cancelled,
         Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(e); },
     };
     if cancelled {
         let _ = child.kill(); let _ = child.wait();
-        return Ok((None, CaptureControl::Cancel, 0.));
+        return Ok((None, None, CaptureControl::Cancel, 0.));
     }
+    // Sound is placed against the first captured frame, not against the launch of the
+    // encoder: the time FFmpeg takes to start would otherwise delay it in the video.
+    // The file gains its first bytes about one poll after that frame.
+    #[cfg(windows)]
+    let started = Instant::now().checked_sub(Duration::from_millis(15)).unwrap_or(launched);
+    #[cfg(target_os = "macos")]
+    let started = { let _ = launched; native_video.started };
     *state.lock().map_err(|_| "Estado ocupado")? = Status {
         phase: "recording".into(),
         seconds: elapsed,
@@ -2085,7 +2176,7 @@ fn record(
         #[cfg(target_os = "macos")]
         { native_video.stop(); native_video.join(); }
         drop(tracks);
-        return Ok((None, reason, seconds));
+        return Ok((None, None, reason, seconds));
     }
     #[cfg(target_os = "macos")]
     native_video.stop();
@@ -2109,25 +2200,24 @@ fn record(
     let mux_child = &mut mux_encoder.child;
     wait_encoder(mux_child, seconds)?;
     if transcribe_microphone { crate::video_timing::record_part_duration(&output, dir); }
-    let mut preserve_microphone = false;
-    if transcribe_microphone {
-        if let Some(track) = tracks.iter().find(|track| track.path.file_name().is_some_and(|name| name == "microphone.pcm")) {
-            if let Err(error) = crate::video_transcript::prepare(&binary, &track.path, track.rate, track.channels) {
-                preserve_microphone = true;
-                let _ = fs::write(dir.join("speech-error.txt"), error);
-            }
-        }
-    }
+    let mic = if transcribe_microphone {
+        tracks
+            .iter()
+            .find(|track| track.path.file_name().is_some_and(|name| name == "microphone.pcm"))
+            .map(|track| (track.path.clone(), track.rate, track.channels))
+    } else {
+        None
+    };
     drop(tracks);
     // Only remove intermediate files after a complete, nonempty MP4 exists.
     if fs::metadata(&output).map_err(|e| e.to_string())?.len() == 0 {
         return Err("El video quedo vacio".into());
     }
     for file in ["video.mkv", "system.pcm", "microphone.pcm"] {
-        if file == "microphone.pcm" && (preserve_microphone || transcribe_microphone) { continue; }
+        if file == "microphone.pcm" && mic.is_some() { continue; }
         let _ = fs::remove_file(dir.join(file));
     }
-    Ok((Some(output), reason, seconds))
+    Ok((Some(output), mic, reason, seconds))
 }
 
 #[cfg(test)]
@@ -2339,7 +2429,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(400));
             let action=if index==0 {CaptureControl::Reframe(regions[1])}else{CaptureControl::Stop};
             tx.send(action).unwrap();
-            let (path,reason,seconds)=worker.join().unwrap().unwrap();assert_eq!(reason,action);assert!(path.is_some());elapsed+=seconds;
+            let (path,_,reason,seconds)=worker.join().unwrap().unwrap();assert_eq!(reason,action);assert!(path.is_some());elapsed+=seconds;
         }
         // Use actual segment filenames; they are timestamped by the recorder.
         let mut list=String::new();
@@ -2407,7 +2497,7 @@ mod tests {
                 .expect("capture ready");
             std::thread::sleep(Duration::from_millis(400));
             stop_tx.send(CaptureControl::Stop).unwrap();
-            let (path, reason, _) = thread.join().unwrap().expect("MP4 finalization");
+            let (path, _, reason, _) = thread.join().unwrap().expect("MP4 finalization");
             assert_eq!(reason, CaptureControl::Stop);
             let path = path.expect("saved recording");
             assert!(fs::metadata(&path).unwrap().len() > 1000);

@@ -72,10 +72,12 @@ mod platform {
     struct WindowsRegistry;
     impl Registry for WindowsRegistry {
         fn read(&mut self) -> Result<Entry, String> {
-            provider("read", "").or_else(|_| native("read", ""))
+            // Direct HKCU access responds in <1 ms; only fall back to PowerShell/WMI
+            // if direct registry access is blocked.
+            native("read", "").or_else(|_| provider("read", ""))
         }
         fn apply(&mut self, operation: &str, command: &str) -> Result<Entry, String> {
-            provider(operation, command).or_else(|_| native(operation, command))
+            native(operation, command).or_else(|_| provider(operation, command))
         }
     }
     // Corporate policies can block PowerShell or WMI. Then write the same two

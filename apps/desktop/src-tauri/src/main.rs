@@ -49,6 +49,7 @@ mod shortcuts;
 mod sounds;
 mod storage;
 mod system_audio;
+mod trace;
 mod tray;
 use storage::{Rule, Settings, Snapshot, Store};
 use tauri::{Manager, State};
@@ -60,17 +61,20 @@ fn open_groq_console() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn snapshot(store: State<Store>) -> Result<Snapshot, String> {
-    Ok(Snapshot {
-        settings: store.get("settings")?,
-        rules: store.get("rules")?,
-        history: store.history()?,
-        key_configured: groq::entry()
-            .and_then(|e| e.get_password().map_err(|e| e.to_string()))
-            .is_ok(),
-        logs: store.logs()?,
-        native: true,
+async fn snapshot(app: tauri::AppHandle) -> Result<Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        Ok(Snapshot {
+            settings: store.get("settings")?,
+            rules: store.get("rules")?,
+            history: store.history()?,
+            key_configured: groq::api_key().is_ok(),
+            logs: store.logs()?,
+            native: true,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn audio_input_devices() -> Vec<String> {
@@ -93,68 +97,87 @@ fn local_model_remove(id: String) -> Result<(), String> {
     local_asr::remove(&id)
 }
 #[tauri::command]
-fn read_settings(store: State<Store>) -> Result<Settings, String> {
-    store.get("settings")
+async fn read_settings(app: tauri::AppHandle) -> Result<Settings, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Store>().get("settings"))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn read_history(store: State<Store>) -> Result<Vec<storage::Transcript>, String> {
-    store.history()
+async fn read_history(app: tauri::AppHandle) -> Result<Vec<storage::Transcript>, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Store>().history())
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn save_transcript(
+async fn save_transcript(
     id: String,
     text: String,
-    store: State<Store>,
-    engine: State<engine::Engine>,
-) -> Result<(), String> {
-    store.update_transcript(&id, &text)?;
-    engine.recorder.change(|state| {
-        if state.session == id && state.phase == "done" {
-            state.text = text;
-        }
-    });
-    Ok(())
-}
-#[tauri::command]
-fn save_settings(
-    settings: Settings,
-    store: State<Store>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    settings.validate()?;
-    let old: Settings = store.get("settings")?;
-    let video: screen::Preferences = store.get("screen_preferences").unwrap_or_default();
-    // An unparseable video/capture key cannot collide; it must not block saving.
-    let dictation = shortcuts::parse(&settings.hotkey)?;
-    if [&video.hotkey, &video.image_hotkey]
-        .into_iter()
-        .any(|value| shortcuts::parse(value).is_ok_and(|key| key == dictation))
-    {
-        return Err("El atajo de dictado debe ser distinto de los de video y captura".into());
-    }
-    shortcuts::update(&app, &old.hotkey, &settings.hotkey)?;
-    store.put("settings", &settings)?;
-    local_asr::preload(&settings);
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Store>().update_transcript(&id, &text)?;
+        app.state::<engine::Engine>().recorder.change(|state| {
+            if state.session == id && state.phase == "done" {
+                state.text = text;
+            }
+        });
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn read_rules(store: State<Store>) -> Result<Vec<Rule>, String> {
-    store.get("rules")
+async fn save_settings(
+    settings: Settings,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        settings.validate()?;
+        let old: Settings = store.get("settings")?;
+        let video: screen::Preferences = store.get("screen_preferences").unwrap_or_default();
+        // An unparseable video/capture key cannot collide; it must not block saving.
+        let dictation = shortcuts::parse(&settings.hotkey)?;
+        if [&video.hotkey, &video.image_hotkey]
+            .into_iter()
+            .any(|value| shortcuts::parse(value).is_ok_and(|key| key == dictation))
+        {
+            return Err("El atajo de dictado debe ser distinto de los de video y captura".into());
+        }
+        shortcuts::update(&app, &old.hotkey, &settings.hotkey)?;
+        store.put("settings", &settings)?;
+        local_asr::preload(&settings);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn save_rules(rules: Vec<Rule>, expected_rules: Vec<Rule>, store: State<Store>) -> Result<(), String> {
-    groq::validate_rules(&rules)?;
-    store.replace_rules(&rules, &expected_rules)
+async fn read_rules(app: tauri::AppHandle) -> Result<Vec<Rule>, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Store>().get("rules"))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn save_api_key(key: String) -> Result<(), String> {
-    let key = key.trim();
-    if key.is_empty() || key.len() > 1024 || key.chars().any(char::is_whitespace) {
-        return Err("Clave no valida".into());
-    }
-    groq::entry()?
-        .set_password(key)
-        .map_err(|_| "El sistema no pudo guardar la credencial de forma segura".into())
+async fn save_rules(rules: Vec<Rule>, expected_rules: Vec<Rule>, app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        groq::validate_rules(&rules)?;
+        app.state::<Store>().replace_rules(&rules, &expected_rules)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn save_api_key(key: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = key.trim();
+        if key.is_empty() || key.len() > 1024 || key.chars().any(char::is_whitespace) {
+            return Err("Clave no valida".into());
+        }
+        groq::save_key(key)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn transcribe_file(
@@ -242,7 +265,7 @@ fn import_legacy(path: String, store: State<Store>) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn import_groq_key(path: String) -> Result<(), String> {
+async fn import_groq_key(path: String) -> Result<(), String> {
     let path = std::path::Path::new(&path);
     let mut key = String::new();
     if let Ok(values) = dotenvy::from_path_iter(path.join(".env")) {
@@ -267,7 +290,7 @@ fn import_groq_key(path: String) -> Result<(), String> {
     if key.is_empty() {
         return Err("No se encontro una clave Groq en esa carpeta".into());
     }
-    save_api_key(key)
+    save_api_key(key).await
 }
 #[tauri::command]
 fn copy_text(text: String, app: tauri::AppHandle) -> Result<(), String> {
@@ -288,7 +311,9 @@ async fn toggle_recorder(window: tauri::WebviewWindow, app: tauri::AppHandle) ->
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(recorder) = app.get_webview_window("recorder") {
             if recorder.is_visible().map_err(|e| e.to_string())? {
-                return recorder.hide().map_err(|e| e.to_string());
+                recorder.hide().map_err(|e| e.to_string())?;
+                set_webview_visible(&recorder, false);
+                return Ok(());
             }
         }
         prepare_recorder(app, true)
@@ -296,16 +321,20 @@ async fn toggle_recorder(window: tauri::WebviewWindow, app: tauri::AppHandle) ->
 }
 fn prepare_recorder(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("recorder") {
+        // Show via SWP_SHOWWINDOW|SWP_NOACTIVATE so tao's ShowWindow(SW_SHOW) never steals focus.
         if visible {
-            w.show().map_err(|e| e.to_string())?;
+            set_webview_visible(&w, true);
+            floating_window::show_passive(&w)?;
+        } else {
+            floating_window::apply_passive(&w)?;
+            set_webview_visible(&w, false);
         }
-        floating_window::apply(&w)?;
         return Ok(());
     }
     let window = tauri::WebviewWindowBuilder::new(
         &app,
         "recorder",
-        tauri::WebviewUrl::App("index.html?view=record".into()),
+        tauri::WebviewUrl::App("recorder.html".into()),
     )
     .title("Whispera · Grabadora")
     .inner_size(520., 520.)
@@ -319,11 +348,13 @@ fn prepare_recorder(app: tauri::AppHandle, visible: bool) -> Result<(), String> 
     .visible(false)
     .build()
     .map_err(|e| e.to_string())?;
-    floating_window::apply(&window)?;
     if visible {
-        window.show().map_err(|e| e.to_string())?;
+        set_webview_visible(&window, true);
+        floating_window::show_passive(&window)?;
+    } else {
+        floating_window::apply_passive(&window)?;
+        set_webview_visible(&window, false);
     }
-    floating_window::apply(&window)?;
     Ok(())
 }
 
@@ -339,12 +370,62 @@ fn settings_window_action(window:tauri::WebviewWindow,action:String)->Result<boo
     }
     window.is_maximized().map_err(|e|e.to_string())
 }
+/// Prevents Windows 11 Efficiency Mode / EcoQoS from throttling Whispera's
+/// background process while games or builds saturate the CPU.
+fn disable_power_throttling() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
+            PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            PROCESS_POWER_THROTTLING_STATE,
+        };
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: 0,
+        };
+        let _ = SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&state as *const PROCESS_POWER_THROTTLING_STATE).cast(),
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+    }
+}
+/// Elevates a dedicated latency-sensitive thread (audio worker, focus tracker)
+/// so short wakeups are not delayed under heavy CPU load.
+pub(crate) fn boost_current_thread() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        };
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+/// Tells WebView2 itself whether the window is visible so `document.hidden`
+/// becomes reliable and Chromium stops compositing and animations while hidden.
+pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) {
+    #[cfg(windows)]
+    {
+        let _ = window.with_webview(move |webview| unsafe {
+            let _ = webview.controller().SetIsVisible(visible);
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (window, visible);
+}
 #[tauri::command]
 fn open_settings(app: tauri::AppHandle) -> Result<(), String> {
     let w = app
         .get_webview_window("main")
         .ok_or("Configuracion no disponible")?;
-    if let Some(library) = app.get_webview_window("library") { let _ = library.hide(); }
+    if let Some(library) = app.get_webview_window("library") {
+        let _ = library.hide();
+        set_webview_visible(&library, false);
+    }
+    set_webview_visible(&w, true);
     w.unminimize().map_err(|e| e.to_string())?;
     w.show().map_err(|e| e.to_string())?;
     let window = w.clone();
@@ -443,82 +524,52 @@ fn main() {
                         return;
                     }
                     if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        // Dispatch off the main thread immediately: no SQLite reads on the UI thread.
                         let app = app.clone();
-                        if shortcuts::parse(&library::hotkey(&app)).map(|key| key == *shortcut).unwrap_or(false) {
-                            tauri::async_runtime::spawn(async move { let _ = library::library_toggle(app).await; });
-                            return;
-                        }
-                        if shortcuts::parse(&replay::hotkey(&app)).map(|key| key == *shortcut).unwrap_or(false) {
-                            tauri::async_runtime::spawn_blocking(move || { if let Err(error)=replay::save(&app){ replay::report_error(&app,error); } });
-                            return;
-                        }
-                        if shortcuts::parse("Escape")
-                            .map(|key| key == *shortcut)
-                            .unwrap_or(false)
-                            && (app.state::<screen::Screen>().busy() || app.state::<capture_session::ImageCapture>().screen.busy())
-                        {
-                            tauri::async_runtime::spawn_blocking(move || {
+                        let pressed = *shortcut;
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Ok(settings) = app.state::<Store>().get::<Settings>("settings") {
+                                if shortcuts::parse(&settings.hotkey).is_ok_and(|key| key == pressed) {
+                                    match engine::toggle_dictation(&app) {
+                                        Ok(true) => { let _ = show_recorder(app); }
+                                        Ok(false) => {}
+                                        Err(e) => app.state::<engine::Engine>().recorder.change(|s| s.error = e),
+                                    }
+                                    return;
+                                }
+                            }
+                            if shortcuts::parse("Escape").is_ok_and(|key| key == pressed)
+                                && (app.state::<screen::Screen>().busy() || app.state::<capture_session::ImageCapture>().screen.busy())
+                            {
                                 if let Err(error) = screen::escape(&app) {
                                     screen::report_error(&app, error);
                                 }
-                            });
-                            return;
-                        }
-                        let preferences: screen::Preferences = app
-                            .state::<Store>()
-                            .get("screen_preferences")
-                            .unwrap_or_default();
-                        if shortcuts::parse(&preferences.image_hotkey)
-                            .map(|key| key == *shortcut)
-                            .unwrap_or(false)
-                        {
-                            tauri::async_runtime::spawn_blocking(move || {
+                                return;
+                            }
+                            let preferences: screen::Preferences = app
+                                .state::<Store>()
+                                .get("screen_preferences")
+                                .unwrap_or_default();
+                            if shortcuts::parse(&preferences.image_hotkey).is_ok_and(|key| key == pressed) {
                                 if let Err(error) = screen::select_image(&app) {
                                     screen::report_image_error(&app, error);
                                 }
-                            });
-                            return;
-                        }
-                        if shortcuts::parse(&preferences.hotkey)
-                            .map(|key| key == *shortcut)
-                            .unwrap_or(false)
-                        {
-                            tauri::async_runtime::spawn_blocking(move || {
+                                return;
+                            }
+                            if shortcuts::parse(&preferences.hotkey).is_ok_and(|key| key == pressed) {
                                 if let Err(error) = screen::toggle(&app) {
                                     screen::report_error(&app, error);
                                 }
-                            });
-                            return;
-                        }
-                        let settings: Settings = match app.state::<Store>().get("settings") {
-                            Ok(value) => value,
-                            Err(_) => return,
-                        };
-                        if shortcuts::parse(&settings.hotkey)
-                            .map(|key| key != *shortcut)
-                            .unwrap_or(true)
-                        {
-                            return;
-                        }
-                        tauri::async_runtime::spawn_blocking(move || {
-                            let phase = app.state::<engine::Engine>().recorder.snapshot().phase;
-                            if phase == "processing" {
                                 return;
                             }
-                            let action = if ["recording", "paused"].contains(&phase.as_str()) {
-                                "stop"
-                            } else {
-                                "start"
-                            };
-                            if let Err(e) = engine::control(&app, action) {
-                                app.state::<engine::Engine>()
-                                    .recorder
-                                    .change(|s| s.error = e);
+                            if shortcuts::parse(&library::hotkey(&app)).is_ok_and(|key| key == pressed) {
+                                tauri::async_runtime::spawn(async move { let _ = library::library_toggle(app).await; });
+                                return;
                             }
-                            // Stop keeps the current processing view; only Start opens the pill.
-                            // Reopening after Stop can race with a fast completed transcription.
-                            if action == "start" && phase != "processing" {
-                                let _ = show_recorder(app);
+                            if shortcuts::parse(&replay::hotkey(&app)).is_ok_and(|key| key == pressed) {
+                                if let Err(error) = replay::save(&app) {
+                                    replay::report_error(&app, error);
+                                }
                             }
                         });
                     }
@@ -526,6 +577,7 @@ fn main() {
                 .build(),
         )
         .setup(|app| {
+            disable_power_throttling();
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             #[cfg(target_os = "macos")]
@@ -640,9 +692,12 @@ fn main() {
                     .unwrap_or(false)
             {
                 if let Some(window) = app.get_webview_window("main") {
+                    set_webview_visible(&window, true);
                     window.show()?;
                     window.set_focus()?;
                 }
+            } else if let Some(window) = app.get_webview_window("main") {
+                set_webview_visible(&window, false);
             }
             Ok(())
         })
@@ -704,6 +759,7 @@ fn main() {
             screen::screen_reveal,
             screen::screen_pending,
             screen::screen_pending_reveal,
+            screen::screen_pending_discard,
             screen::screen_pending_recover,
             onboarding::setup_info,
             open_groq_console,
@@ -792,6 +848,11 @@ fn main() {
                 if !lifecycle::keep_on_close(window.label()) { return; }
                 api.prevent_close();
                 let _ = window.hide();
+                if window.label() == "main" {
+                    if let Some(wv) = window.app_handle().get_webview_window("main") {
+                        set_webview_visible(&wv, false);
+                    }
+                }
                 if capture_session::selector(window.label()) {
                     let app = window.app_handle().clone();
                     let scope=window.label().to_string();
@@ -803,7 +864,7 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("No se pudo iniciar Whispera Preview")
-        .run(|app, event| match event {
+        .run(|_app, event| match event {
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Ready if std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true")
                 && std::env::var("WHISPERA_CI_SMOKE").as_deref()==Ok("1")

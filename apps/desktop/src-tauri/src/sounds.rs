@@ -31,7 +31,7 @@ pub fn play(settings: &Settings, stop: bool) {
     };
     // Play synchronously in this worker: SND_MEMORY must not be combined with SND_ASYNC.
     std::thread::spawn(move || unsafe {
-        let Ok(data) = quiet_wav(data) else {
+        let Ok(data) = cached_quiet_wav(data) else {
             return;
         };
         #[cfg(target_os = "windows")]
@@ -50,6 +50,26 @@ pub fn play(settings: &Settings, stop: bool) {
             }
         }
     });
+}
+/// Decodes and scales each embedded WAV once per process instead of on every dictation.
+fn cached_quiet_wav(data: &'static [u8]) -> Result<std::sync::Arc<Vec<u8>>, String> {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex, OnceLock},
+    };
+    static CACHE: OnceLock<Mutex<HashMap<usize, Arc<Vec<u8>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = data.as_ptr() as usize;
+    if let Ok(map) = cache.lock() {
+        if let Some(wav) = map.get(&key) {
+            return Ok(Arc::clone(wav));
+        }
+    }
+    let wav = Arc::new(quiet_wav(data)?);
+    if let Ok(mut map) = cache.lock() {
+        map.insert(key, Arc::clone(&wav));
+    }
+    Ok(wav)
 }
 fn quiet_wav(data: &[u8]) -> Result<Vec<u8>, String> {
     let mut reader =

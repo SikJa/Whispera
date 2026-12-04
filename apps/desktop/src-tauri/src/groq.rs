@@ -6,14 +6,61 @@ fn client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT.get_or_init(|| reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(180))
+        // An unreachable network fails in seconds instead of holding "processing"
+        // for the whole request timeout.
+        .connect_timeout(std::time::Duration::from_secs(8))
         .pool_idle_timeout(std::time::Duration::from_secs(120))
         .build().map_err(|_| "No se pudo iniciar la conexion".to_owned()))
         .as_ref().map_err(Clone::clone)
 }
 
+/// Opens the connection to Groq ahead of the upload: resolving the name and the TLS
+/// handshake otherwise happen after the user stopped speaking. Nothing is sent but an
+/// unauthenticated request for the service root; its answer is discarded.
+pub fn warm() {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let Ok(mut last) = LAST.lock() else { return; };
+        // A pooled connection stays usable for a while; do not reopen it per keypress.
+        if last.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(45)) { return; }
+        *last = Some(std::time::Instant::now());
+    }
+    let Ok(client) = client() else { return; };
+    tauri::async_runtime::spawn(async move {
+        let _ = client.head("https://api.groq.com/").timeout(std::time::Duration::from_secs(5)).send().await;
+    });
+}
+
+static CACHED_KEY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 pub fn entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new("Whispera.Desktop.Preview", "groq")
         .map_err(|_| "No se pudo abrir el almacen seguro de credenciales del sistema".into())
+}
+/// Reads the Groq API key from the process cache, hitting Windows Credential Manager
+/// only once per session instead of twice on every dictation.
+pub fn api_key() -> Result<String, String> {
+    if let Ok(guard) = CACHED_KEY.lock() {
+        if let Some(key) = guard.as_ref() {
+            return Ok(key.clone());
+        }
+    }
+    let key = entry()?
+        .get_password()
+        .map_err(|_| "Configura la clave de Groq en Transcripcion".to_owned())?;
+    if let Ok(mut guard) = CACHED_KEY.lock() {
+        *guard = Some(key.clone());
+    }
+    Ok(key)
+}
+pub fn save_key(key: &str) -> Result<(), String> {
+    entry()?
+        .set_password(key)
+        .map_err(|_| "El sistema no pudo guardar la credencial de forma segura".to_owned())?;
+    if let Ok(mut guard) = CACHED_KEY.lock() {
+        *guard = Some(key.to_owned());
+    }
+    Ok(())
 }
 pub fn corrections(text: &str, rules: &[Rule]) -> String {
     corrections_many(&[text], rules).pop().unwrap_or_default()
@@ -21,7 +68,26 @@ pub fn corrections(text: &str, rules: &[Rule]) -> String {
 // Compile each dictionary rule once for the full transcript and its segments.
 // Recompiling the same regex for every phrase adds avoidable latency.
 pub fn corrections_many(texts: &[&str], rules: &[Rule]) -> Vec<String> {
-    let mut outputs: Vec<String> = texts.iter().map(|text|(*text).to_owned()).collect();
+    let build_folded = |text: &str| {
+        let mut folded = String::with_capacity(text.len());
+        let mut spans: Vec<(usize, usize, usize)> = Vec::with_capacity(text.len());
+        for (start, c) in text.char_indices() {
+            let end = start + c.len_utf8();
+            for f in fold(&c.to_string()).chars() {
+                spans.push((folded.len(), start, end));
+                folded.push(f);
+            }
+        }
+        (folded, spans)
+    };
+    let mut entries: Vec<(String, String, Vec<(usize, usize, usize)>)> = texts
+        .iter()
+        .map(|text| {
+            let owned = (*text).to_owned();
+            let (folded, spans) = build_folded(&owned);
+            (owned, folded, spans)
+        })
+        .collect();
     // Stored rules keep what the user typed; a stray space must not stop a
     // match at the end of a sentence or swallow the space beside the word.
     let mut active: Vec<_> = rules
@@ -34,27 +100,25 @@ pub fn corrections_many(texts: &[&str], rules: &[Rule]) -> Vec<String> {
     for (source, target) in active {
         // Whisper is inconsistent with accents and joins phrases with spaces,
         // hyphens or commas: match on folded text and accept any of those.
-        let tokens: Vec<String> = fold(source)
+        let folded_source = fold(source);
+        let raw_tokens: Vec<&str> = folded_source
             .split(|c: char| c.is_whitespace() || c == '-')
             .filter(|t| !t.is_empty())
-            .map(regex::escape)
             .collect();
-        if tokens.is_empty() { continue; }
-        let Ok(pattern) = regex::Regex::new(&tokens.join(r"(?:\s*[,\-]\s*|\s+)")) else { continue; };
-        for output in &mut outputs {
-            // Each folded char remembers the original byte range it came from.
-            let mut folded = String::new();
-            let mut spans: Vec<(usize, usize, usize)> = vec![];
-            for (start, c) in output.char_indices() {
-                let end = start + c.len_utf8();
-                for f in fold(&c.to_string()).chars() {
-                    spans.push((folded.len(), start, end));
-                    folded.push(f);
-                }
+        let Some(&first_token) = raw_tokens.first() else { continue; };
+        // Prefilter before compiling the regex: most rules never appear in a short take.
+        if !entries.iter().any(|(_, folded, _)| folded.contains(first_token)) {
+            continue;
+        }
+        let escaped: Vec<String> = raw_tokens.iter().map(|t| regex::escape(t)).collect();
+        let Ok(pattern) = regex::Regex::new(&escaped.join(r"(?:\s*[,\-]\s*|\s+)")) else { continue; };
+        for (output, folded, spans) in &mut entries {
+            if !folded.contains(first_token) {
+                continue;
             }
             let mut next = String::new();
             let mut previous = 0;
-            for m in pattern.find_iter(&folded) {
+            for m in pattern.find_iter(folded) {
                 let Ok(first) = spans.binary_search_by_key(&m.start(), |s| s.0) else { continue; };
                 let last = match spans.binary_search_by_key(&m.end(), |s| s.0) { Ok(i) | Err(i) => i - 1 };
                 let (from, to) = (spans[first].1, spans[last].2);
@@ -68,11 +132,16 @@ pub fn corrections_many(texts: &[&str], rules: &[Rule]) -> Vec<String> {
                 next.push_str(target);
                 previous = to;
             }
-            next.push_str(&output[previous..]);
-            *output = next;
+            if previous > 0 {
+                next.push_str(&output[previous..]);
+                *output = next;
+                let (new_folded, new_spans) = build_folded(output);
+                *folded = new_folded;
+                *spans = new_spans;
+            }
         }
     }
-    outputs
+    entries.into_iter().map(|(output, _, _)| output).collect()
 }
 pub fn validate_rules(rules: &[Rule]) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
@@ -127,6 +196,29 @@ pub async fn transcribe_raw(
 ) -> Result<String, String> {
     transcribe_inner(path, settings, rules, false).await
 }
+pub async fn transcribe_raw_wav_bytes(
+    bytes: Vec<u8>,
+    settings: &Settings,
+    rules: &[Rule],
+) -> Result<String, String> {
+    if settings.transcription_engine == "local" {
+        let local = settings.clone();
+        let text = tauri::async_runtime::spawn_blocking(move || {
+            crate::local_asr::transcribe_bytes(&bytes, &local)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        crate::trace::mark("modelo local");
+        return Ok(text);
+    }
+    let prepared = prepare_upload_bytes(bytes, "wav".into()).await?;
+    let json = request_prepared(prepared, settings, rules, None).await?;
+    let text = json
+        .get("text")
+        .and_then(|v| v.as_str())
+        .ok_or("Groq no devolvio texto")?;
+    Ok(text.to_owned())
+}
 async fn transcribe_inner(
     path: &Path,
     settings: &Settings,
@@ -138,6 +230,7 @@ async fn transcribe_inner(
         let text = tauri::async_runtime::spawn_blocking(move || crate::local_asr::transcribe(&path, &local))
             .await
             .map_err(|e| e.to_string())??;
+        crate::trace::mark("modelo local");
         return Ok(if apply { corrections(&text, rules) } else { text });
     }
     let json = request(path, settings, rules, false).await?;
@@ -224,9 +317,12 @@ async fn prepare_upload(path: &Path) -> Result<PreparedUpload, String> {
             "Selecciona un archivo de audio de hasta 24 MB. El original no se modifica.".into(),
         );
     }
-    let mut bytes = tokio::fs::read(path)
+    let bytes = tokio::fs::read(path)
         .await
         .map_err(|_| "No se pudo leer el audio")?;
+    prepare_upload_bytes(bytes, ext).await
+}
+async fn prepare_upload_bytes(mut bytes: Vec<u8>, ext: String) -> Result<PreparedUpload, String> {
     if ext == "wav" && digital_silence(&bytes) {
         return Ok(PreparedUpload { bytes: Vec::new(), extension: ext, background: false, silent: true, speech: false });
     }
@@ -250,49 +346,65 @@ async fn prepare_upload(path: &Path) -> Result<PreparedUpload, String> {
     let stationary_background = ext == "wav" && stationary_background(&bytes);
     // Imported mp3/m4a/... cannot be measured here; treat them as speech.
     let speech = ext != "wav" || has_speech(&bytes);
+    crate::trace::mark("voz detectada");
     let (bytes,ext)=crate::lossless_upload::prepare(bytes,ext).await;
+    crate::trace::mark("comprimido");
     if bytes.is_empty() {return Err("No se pudo preparar el envío. El audio original sigue guardado.".into());}
     Ok(PreparedUpload { bytes, extension: ext, background: stationary_background, silent: false, speech })
 }
 
 async fn request_prepared(prepared: PreparedUpload, settings: &Settings, rules: &[Rule], granularity: Option<&str>) -> Result<serde_json::Value, String> {
     send_prepared(prepared, settings, rules, granularity,
-        "https://api.groq.com/openai/v1/audio/transcriptions", || entry()?
-        .get_password()
-        .map_err(|_| "Configura la clave de Groq en Transcripcion".into())).await
+        "https://api.groq.com/openai/v1/audio/transcriptions", api_key).await
 }
 
 async fn send_prepared(prepared: PreparedUpload, settings: &Settings, rules: &[Rule], granularity: Option<&str>, url: &str,
     read_key: impl FnOnce() -> Result<String, String>) -> Result<serde_json::Value, String> {
     if prepared.silent { return Ok(serde_json::json!({"text":"","words":[],"segments":[]})); }
     let key = read_key()?;
-    let file = multipart::Part::bytes(prepared.bytes).file_name(format!("audio.{}", prepared.extension));
-    let mut form = multipart::Form::new()
-        .part("file", file)
-        .text("model", settings.model.clone())
-        // verbose_json always: its per-segment no_speech_prob is what lets us
-        // discard words Whisper invents over background noise.
-        .text("response_format", "verbose_json")
-        .text("temperature", "0");
-    if let Some(value) = granularity {
-        form = form.text("timestamp_granularities[]", value.to_owned());
-        if value != "segment" {
-            form = form.text("timestamp_granularities[]", "segment");
+    let build_form = |bytes: Vec<u8>| {
+        let file = multipart::Part::bytes(bytes).file_name(format!("audio.{}", prepared.extension));
+        let mut form = multipart::Form::new()
+            .part("file", file)
+            .text("model", settings.model.clone())
+            // verbose_json always: its per-segment no_speech_prob is what lets us
+            // discard words Whisper invents over background noise.
+            .text("response_format", "verbose_json")
+            .text("temperature", "0");
+        if let Some(value) = granularity {
+            form = form.text("timestamp_granularities[]", value.to_owned());
+            if value != "segment" {
+                form = form.text("timestamp_granularities[]", "segment");
+            }
         }
-    }
-    if !rules.is_empty() {
-        form = form.text("prompt", prompt(rules));
-    }
-    if settings.language != "auto" {
-        form = form.text("language", settings.language.clone());
-    }
-    let response = client()?
+        if !rules.is_empty() {
+            form = form.text("prompt", prompt(rules));
+        }
+        if settings.language != "auto" {
+            form = form.text("language", settings.language.clone());
+        }
+        form
+    };
+    let http = client()?;
+    let response = match http
         .post(url)
-        .bearer_auth(key)
-        .multipart(form)
+        .bearer_auth(&key)
+        .multipart(build_form(prepared.bytes.clone()))
         .send()
         .await
-        .map_err(|_| "No se pudo conectar con Groq. El audio original sigue disponible.")?;
+    {
+        Ok(response) => response,
+        // Retry once immediately on non-timeout transport errors (e.g. a stale pooled socket).
+        Err(err) if !err.is_timeout() => http
+            .post(url)
+            .bearer_auth(&key)
+            .multipart(build_form(prepared.bytes))
+            .send()
+            .await
+            .map_err(|_| "No se pudo conectar con Groq. El audio original sigue disponible.")?,
+        Err(_) => return Err("No se pudo conectar con Groq. El audio original sigue disponible.".into()),
+    };
+    crate::trace::mark("groq respondio");
     if !response.status().is_success() {
         return Err(http_error(response.status().as_u16()));
     }
@@ -300,6 +412,7 @@ async fn send_prepared(prepared: PreparedUpload, settings: &Settings, rules: &[R
         .json()
         .await
         .map_err(|_| "Groq devolvio una respuesta no valida")?;
+    crate::trace::mark("respuesta leida");
     suppress_background_closing(&mut json, prepared.background);
     drop_silent_segments(&mut json);
     drop_phantom_text(&mut json, prepared.speech);

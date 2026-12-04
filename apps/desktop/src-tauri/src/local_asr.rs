@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Mutex, Once,
     },
     time::{Duration, Instant},
 };
@@ -93,7 +93,41 @@ pub struct Status {
 static INSTALL: Mutex<Install> = Mutex::new(Install { phase: String::new(), model: String::new(), downloaded: 0, total: 0, error: String::new() });
 static CANCEL: AtomicBool = AtomicBool::new(false);
 static LOADED: Mutex<Option<(String, Model, String)>> = Mutex::new(None);
+static LAST_USED: Mutex<Option<Instant>> = Mutex::new(None);
 static LOAD_ERROR: Mutex<String> = Mutex::new(String::new());
+const IDLE_UNLOAD: Duration = Duration::from_secs(600);
+
+fn touch_last_used() {
+    if let Ok(mut last) = LAST_USED.lock() {
+        *last = Some(Instant::now());
+    }
+}
+
+/// Releases the ~740-886 MB model after 10 minutes without local dictations.
+/// The next shortcut press reloads it off the critical path via `preload`.
+fn ensure_idle_reaper() {
+    static REAPER: Once = Once::new();
+    REAPER.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("whispera-asr-idle".into())
+            .spawn(|| loop {
+                std::thread::sleep(Duration::from_secs(60));
+                let stale = LAST_USED
+                    .lock()
+                    .ok()
+                    .and_then(|last| *last)
+                    .is_some_and(|at| at.elapsed() >= IDLE_UNLOAD);
+                if !stale {
+                    continue;
+                }
+                if let Ok(mut current) = LOADED.try_lock() {
+                    if current.is_some() {
+                        *current = None;
+                    }
+                }
+            });
+    });
+}
 
 fn install_state() -> std::sync::MutexGuard<'static, Install> {
     INSTALL.lock().unwrap_or_else(|e| e.into_inner())
@@ -232,6 +266,7 @@ pub fn prepare(id: &str) -> Result<(), String> {
     let spec = spec(id).ok_or("Modelo local desconocido")?;
     let mut current = loaded();
     if current.as_ref().is_some_and(|(loaded, ..)| loaded == id) {
+        touch_last_used();
         return Ok(());
     }
     if !installed(spec) {
@@ -249,6 +284,8 @@ pub fn prepare(id: &str) -> Result<(), String> {
         let _ = session.run(&vec![0.0; 16_000], &RunOptions::default());
     }
     *current = Some((id.to_owned(), model, device));
+    touch_last_used();
+    ensure_idle_reaper();
     Ok(())
 }
 
@@ -328,9 +365,13 @@ pub fn contains_speech(wav: &[u8]) -> Option<bool> {
 }
 
 pub fn transcribe(path: &Path, settings: &Settings) -> Result<String, String> {
-    let spec = spec(&settings.local_model).ok_or("Modelo local desconocido")?;
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let mut pcm = pcm_16k(&bytes)?;
+    transcribe_bytes(&bytes, settings)
+}
+
+pub fn transcribe_bytes(bytes: &[u8], settings: &Settings) -> Result<String, String> {
+    let spec = spec(&settings.local_model).ok_or("Modelo local desconocido")?;
+    let mut pcm = pcm_16k(bytes)?;
     if pcm.len() < 1_600 || speech_in(&pcm) == Some(false) {
         return Ok(String::new());
     }
@@ -357,6 +398,7 @@ pub fn transcribe(path: &Path, settings: &Settings) -> Result<String, String> {
             texts.push(text.to_owned());
         }
     }
+    touch_last_used();
     Ok(crate::groq::drop_phantom(&texts.join(" "), &bytes))
 }
 

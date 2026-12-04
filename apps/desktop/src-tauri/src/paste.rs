@@ -117,6 +117,8 @@ mod platform {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
             let current = GetCurrentThreadId();
+            // A destination that never left the front has no activation to wait for.
+            let stayed_in_front = GetForegroundWindow() == hwnd;
             let foreground_thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
             let mut attached = vec![];
             let focus = HWND(target.focus as _);
@@ -143,7 +145,9 @@ mod platform {
             for attempt in 0..10 {
                 if GetForegroundWindow() == hwnd {
                     // Allow the app to process activation before submitting input.
-                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    if !(stayed_in_front && attempt == 0) {
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                    }
                     let mut info = GUITHREADINFO {
                         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
                         ..Default::default()
@@ -191,6 +195,11 @@ mod platform {
                         Err(_) => continue,
                     }
                     }
+                    crate::trace::mark(if stayed_in_front && attempt == 0 {
+                        "foco intacto"
+                    } else {
+                        "foco restaurado"
+                    });
                     // Submit once only. Retrying Ctrl+V could duplicate already inserted text.
                     let keys = [
                         (VK_CONTROL, false),

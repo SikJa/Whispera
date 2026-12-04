@@ -104,6 +104,7 @@ pub fn show(app: &tauri::AppHandle, cursor: tauri::PhysicalPosition<f64>) -> Res
     let y = if cy - h >= top { cy - h } else { cy }.clamp(top, (bottom - h).max(top));
     window.set_size(tauri::PhysicalSize::new(w as u32, h as u32)).map_err(|e| e.to_string())?;
     window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
+    crate::set_webview_visible(&window, true);
     let _ = window.emit("tray-menu-open", ());
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())
@@ -115,6 +116,7 @@ pub fn hide(app: &tauri::AppHandle) -> Result<(), String> {
             *app.state::<TrayMenu>().hidden_at.lock().map_err(|_| "Menú ocupado")? = Some(Instant::now());
         }
         window.hide().map_err(|e| e.to_string())?;
+        crate::set_webview_visible(&window, false);
     }
     Ok(())
 }

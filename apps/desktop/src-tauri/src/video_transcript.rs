@@ -132,7 +132,7 @@ pub fn prepare(binary: &Path, pcm: &Path, rate: u32, channels: u16) -> Result<()
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
+        command.creation_flags(0x08000000 | 0x00004000);
     }
     let mut child = command
         .args([
@@ -181,7 +181,7 @@ pub fn prepare(binary: &Path, pcm: &Path, rate: u32, channels: u16) -> Result<()
             let _ = child.wait();
             return Err("Preparacion del microfono agotada; PCM conservado".into());
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 pub fn enqueue(store: &Store, video: &Path) -> Result<(), String> {

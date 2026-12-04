@@ -100,7 +100,9 @@ pub fn clean_screen(root: &Path, hours: i64, live: &[String], now: DateTime<Utc>
         if uuid::Uuid::parse_str(&id).is_err() { continue; }
         let Ok(metadata) = fs::symlink_metadata(&folder) else { continue; };
         if !metadata.is_dir() || is_link(&metadata) { continue; }
-        if folder.join("recovery-error.txt").exists() || live.iter().any(|item| item.contains(&id)) { continue; }
+        // A failure note is only worth keeping while there are originals to recover.
+        let recoverable = folder.join("recovery-error.txt").exists() && crate::capture_finalize::originals(&folder) > 0;
+        if recoverable || live.iter().any(|item| item.contains(&id)) { continue; }
         let mut latest = DateTime::<Utc>::MIN_UTC;
         if newest(&folder, &mut latest).is_err() || latest >= cutoff { continue; }
         if folder.canonicalize().map_err(|e| e.to_string())?.parent() != Some(canonical_root.as_path()) {
@@ -165,6 +167,10 @@ mod tests {
         assert_eq!(clean_screen(&root, 48, &live, later).unwrap(), 1);
         assert!(!expired_dir.exists());
         assert!(pinned_dir.exists() && recovery_dir.exists() && foreign.exists());
+        // A failure note with no originals left is an ordinary expired session.
+        fs::remove_file(recovery_dir.join("video.mp4")).unwrap();
+        assert_eq!(clean_screen(&root, 48, &live, later).unwrap(), 1);
+        assert!(!recovery_dir.exists());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

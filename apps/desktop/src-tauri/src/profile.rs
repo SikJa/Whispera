@@ -39,8 +39,20 @@ pub fn database_path() -> Result<PathBuf, String> {
     Ok(directory.join("desktop").join("whispera.sqlite"))
 }
 
+/// Isolated QA runs point this at an empty folder so they never touch the
+/// user's settings, history or library.
+const PROFILE_OVERRIDE: &str = "WHISPERA_PROFILE_DIR";
+
+fn override_path() -> Option<PathBuf> {
+    let directory = PathBuf::from(std::env::var_os(PROFILE_OVERRIDE)?);
+    directory.is_absolute().then(|| directory.join("whispera.sqlite"))
+}
+
 pub fn open(legacy: &Path) -> Result<Store, String> {
-    open_at(&database_path()?, legacy)
+    match override_path() {
+        Some(path) => open_at(&path, Path::new("")),
+        None => open_at(&database_path()?, legacy),
+    }
 }
 
 fn open_at(destination: &Path, legacy: &Path) -> Result<Store, String> {

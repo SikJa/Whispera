@@ -139,8 +139,16 @@ pub(crate) fn encoder_args(encoder:&str)->Vec<&'static str>{match encoder{
     _=>vec!["-c:v","libx264","-preset","veryfast","-crf","18"],
 }}
 pub(crate) fn hardware_encoder(binary:&Path)->Result<String,String>{
-    static ENCODER:Mutex<Option<String>>=Mutex::new(None);
-    let mut cached=ENCODER.lock().map_err(|_|"Codificador ocupado")?;if let Some(value)=cached.as_ref(){return Ok(value.clone());}
+    const MISSING:&str="No hay codificador de video por hardware compatible. La grabación hacia atrás queda detenida para evitar una carga continua en la CPU";
+    // A machine without one must not launch three probes before every recording;
+    // a card that was only busy is asked again after a while.
+    static ENCODER:Mutex<Option<(Option<String>,Instant)>>=Mutex::new(None);
+    let mut cached=ENCODER.lock().map_err(|_|"Codificador ocupado")?;
+    match cached.as_ref(){
+        Some((Some(value),_))=>return Ok(value.clone()),
+        Some((None,at)) if at.elapsed()<Duration::from_secs(600)=>return Err(MISSING.into()),
+        _=>{}
+    }
     #[cfg(windows)]
     let candidates=["h264_nvenc","h264_amf","h264_qsv"];
     #[cfg(target_os="macos")]
@@ -148,16 +156,10 @@ pub(crate) fn hardware_encoder(binary:&Path)->Result<String,String>{
     // NVENC rejects frames under ~145 px, so a smaller probe always missed NVIDIA cards.
     for name in candidates{
         let mut cmd=command(binary);cmd.args(["-hide_banner","-loglevel","error","-f","lavfi","-i","color=size=256x256:rate=30","-t","0.1","-an"]).args(encoder_args(name)).args(["-f","null","-"]).stdout(Stdio::null()).stderr(Stdio::null());
-        if run_command(&mut cmd,Duration::from_secs(4)).is_ok(){*cached=Some(name.into());return Ok(name.into());}
+        if run_command(&mut cmd,Duration::from_secs(4)).is_ok(){*cached=Some((Some(name.into()),Instant::now()));return Ok(name.into());}
     }
-    Err("No hay codificador de video por hardware compatible. La grabación hacia atrás queda detenida para evitar una carga continua en la CPU".into())
-}
-/// Opens a short session with the encoder at the real output size. A probe pass at
-/// launch does not guarantee a session now: consumer cards cap concurrent sessions.
-#[cfg(windows)]
-pub(crate) fn encoder_opens(binary:&Path,name:&str,size:(u32,u32))->bool{
-    let mut cmd=command(binary);cmd.args(["-hide_banner","-loglevel","error","-f","lavfi","-i",&format!("color=size={}x{}:rate=30",size.0,size.1),"-frames:v","2","-an"]).args(encoder_args(name)).args(["-f","null","-"]).stdout(Stdio::null()).stderr(Stdio::null());
-    run_command(&mut cmd,Duration::from_secs(3)).is_ok()
+    *cached=Some((None,Instant::now()));
+    Err(MISSING.into())
 }
 pub(crate) fn probe(binary:&Path,path:&Path)->Result<String,String>{
     let mut command=command(binary);command.args(["-hide_banner","-i"]).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());

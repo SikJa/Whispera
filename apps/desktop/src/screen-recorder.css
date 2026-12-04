@@ -10,6 +10,16 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
 .screen-recorder-panel button:disabled { opacity: .45; cursor: default; }
 .screen-record-actions, .screen-result { margin-top: 20px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
 .screen-result p { width: 100%; }
+.pending-videos ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.pending-videos li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 14px; border: 1px solid #ffffff14; border-radius: 12px; background: #ffffff06; }
+.pending-video-text { min-width: 0; }
+.pending-video-text strong { display: flex; align-items: baseline; gap: 10px; font-size: 14px; font-weight: 600; }
+.pending-video-text strong span { font-size: 12px; font-weight: 400; opacity: .6; }
+.pending-video-text p { margin: 2px 0 0; font-size: 12px; opacity: .7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pending-video-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.pending-video-actions button { display: inline-flex; align-items: center; gap: 8px; }
+.screen-recorder-panel .pending-video-actions .icon-button { padding: 0; }
+.screen-recorder-panel .pending-video-confirm { border-color: #b4232a; background: #5c1418; }
 .screen-indicator { position: fixed; inset: 0; pointer-events: none; background: transparent; }
 .screen-frozen-desktop { position:fixed; inset:0; background-size:100% 100%; background-repeat:no-repeat; pointer-events:auto; touch-action:none; user-select:none; }
 /* Only three short strokes animate; no canvas loop or React frame updates. */

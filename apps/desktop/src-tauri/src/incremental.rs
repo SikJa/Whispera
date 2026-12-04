@@ -356,28 +356,22 @@ fn validate_join(left: &Cached, right: &Cached, rate: u32) -> Result<(), String>
 
 async fn original(dir: &Path, p: &Plan) -> Result<String, String> {
     let root = dir.to_path_buf();
-    let files = tauri::async_runtime::spawn_blocking(move || audio::materialize(&root, 16_000_000))
-        .await
-        .map_err(|e| e.to_string())??;
+    let trim = p.settings.trim_silence;
+    let parts = tauri::async_runtime::spawn_blocking(move || {
+        audio::materialize_memory(&root, 16_000_000, trim)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    crate::trace::mark("audio en memoria");
     let mut texts = vec![];
-    for (index, file) in files.into_iter().enumerate() {
+    for (index, part) in parts.into_iter().enumerate() {
         let cache = dir.join(format!("full-{index:04}.json"));
         let text: String = if cache.exists() {
             serde_json::from_slice(&fs::read(&cache).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?
         } else {
-            let trim = p.settings.trim_silence;
-            let prepared = tauri::async_runtime::spawn_blocking(move || {
-                if trim {
-                    audio::trimmed_copy(&file)
-                } else {
-                    Ok(Some(file))
-                }
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            let text = match prepared {
-                Some(prepared) => groq::transcribe_raw(&prepared, &p.settings, &p.rules).await?,
+            let text = match part {
+                Some(wav) => groq::transcribe_raw_wav_bytes(wav, &p.settings, &p.rules).await?,
                 None => String::new(),
             };
             atomic_json(&cache, &text)?;

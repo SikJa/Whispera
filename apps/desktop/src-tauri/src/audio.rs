@@ -84,7 +84,7 @@ impl InputBuffer {
         let count = samples.len();
         if self
             .queued
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 n.checked_add(count).filter(|total| *total <= self.limit)
             })
             .is_err()
@@ -236,21 +236,6 @@ fn open_capture(root: &Path, preferred: &str, created: &mut Option<PathBuf>) -> 
         .map_err(|e| format!("No se pudo abrir el microfono: {e}"))?;
     let rate = config.sample_rate().0;
     let channels = config.channels() as usize;
-    let id = uuid::Uuid::new_v4().to_string();
-    let dir = root.join(&id);
-    fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    *created = Some(dir.clone());
-    let manifest = Manifest {
-        id,
-        sample_rate: rate,
-        created_at: chrono::Utc::now().to_rfc3339(),
-    };
-    write_new(
-        &dir.join("session.json"),
-        &serde_json::to_vec(&manifest).map_err(|e| e.to_string())?,
-    )?;
-    let file = File::create(dir.join("audio.pcm")).map_err(|e| e.to_string())?;
-    let sync = DiskSync::new(file.try_clone().map_err(|e| e.to_string())?)?;
     let (tx, rx) = mpsc::channel();
     let (fault_tx, faults) = mpsc::sync_channel(1);
     let input = Arc::new(InputBuffer {
@@ -268,6 +253,8 @@ fn open_capture(root: &Path, preferred: &str, created: &mut Option<PathBuf>) -> 
         err.fail(format!("El microfono interrumpio la captura: {e}"));
     };
     let cfg: cpal::StreamConfig = config.clone().into();
+    // Open and start the microphone stream before touching disk so the user's
+    // first syllable buffers in memory while session.json syncs.
     let stream =
         match config.sample_format() {
             cpal::SampleFormat::F32 => device.build_input_stream(
@@ -310,6 +297,21 @@ fn open_capture(root: &Path, preferred: &str, created: &mut Option<PathBuf>) -> 
         }
         .map_err(|e| format!("Error de microfono: {e}"))?;
     stream.play().map_err(|e| e.to_string())?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let dir = root.join(&id);
+    fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    *created = Some(dir.clone());
+    let manifest = Manifest {
+        id,
+        sample_rate: rate,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    write_new(
+        &dir.join("session.json"),
+        &serde_json::to_vec(&manifest).map_err(|e| e.to_string())?,
+    )?;
+    let file = File::create(dir.join("audio.pcm")).map_err(|e| e.to_string())?;
+    let sync = DiskSync::new(file.try_clone().map_err(|e| e.to_string())?)?;
     Ok(Capture {
         stream: Some(stream),
         rx,
@@ -400,6 +402,7 @@ fn receive_command(rx: &mpsc::Receiver<Command>, capturing: bool) -> Result<Comm
 }
 
 fn worker(rx: mpsc::Receiver<Command>, view: Arc<Mutex<RecordingState>>, root: PathBuf) {
+    crate::boost_current_thread();
     let mut capture: Option<Capture> = None;
     loop {
         if let Some(c) = capture.as_mut() {
@@ -531,6 +534,90 @@ pub fn recoveries(root: &Path) -> Result<Vec<Recovery>, String> {
     result.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     Ok(result)
 }
+fn encode_pcm16_mono_wav(rate: u32, pcm_le: &[u8]) -> Vec<u8> {
+    let data_len = pcm_le.len() as u32;
+    let mut wav = Vec::with_capacity(44 + pcm_le.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36u32.saturating_add(data_len)).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate.saturating_mul(2)).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(pcm_le);
+    wav
+}
+fn trim_pcm16_mono(samples: &[i16], rate: u32) -> Option<Vec<u8>> {
+    let chunk = (rate as usize / 2).max(1);
+    let audible: Vec<bool> = samples
+        .chunks(chunk)
+        .map(|s| {
+            // Variance, not raw power: a microphone DC offset is not sound.
+            let n = s.len() as f64;
+            let mean = s.iter().map(|x| *x as f64 / 32768.).sum::<f64>() / n;
+            s.iter().map(|x| (*x as f64 / 32768. - mean).powi(2)).sum::<f64>() / n
+                > 0.005f64.powi(2)
+        })
+        .collect();
+    if !audible.iter().any(|x| *x) {
+        return None;
+    }
+    let mut kept = Vec::with_capacity(samples.len() * 2);
+    for (i, block) in samples.chunks(chunk).enumerate() {
+        // Keep neighbouring half-seconds so quiet consonants and word tails survive.
+        if audible[i] || i > 0 && audible[i - 1] || i + 1 < audible.len() && audible[i + 1] {
+            for s in block {
+                kept.extend_from_slice(&s.to_le_bytes());
+            }
+        }
+    }
+    Some(encode_pcm16_mono_wav(rate, &kept))
+}
+// Builds trimmed (or full) WAV parts in memory directly from `audio.pcm` so the
+// hot dictation path never writes or re-reads temporary WAV files on disk.
+pub fn materialize_memory(
+    dir: &Path,
+    part_bytes: usize,
+    trim: bool,
+) -> Result<Vec<Option<Vec<u8>>>, String> {
+    let m: Manifest =
+        serde_json::from_slice(&fs::read(dir.join("session.json")).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    if m.sample_rate == 0 || part_bytes < 2 {
+        return Err("Formato de recuperacion invalido".into());
+    }
+    let mut input = File::open(dir.join("audio.pcm")).map_err(|e| e.to_string())?;
+    let mut parts = vec![];
+    loop {
+        let mut bytes = vec![];
+        Read::by_ref(&mut input)
+            .take((part_bytes / 2 * 2) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() < 2 {
+            break;
+        }
+        let even = bytes.len() / 2 * 2;
+        if trim {
+            let samples: Vec<i16> = bytes[..even]
+                .chunks_exact(2)
+                .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            parts.push(trim_pcm16_mono(&samples, m.sample_rate));
+        } else {
+            parts.push(Some(encode_pcm16_mono_wav(m.sample_rate, &bytes[..even])));
+        }
+    }
+    if parts.is_empty() {
+        return Err("El archivo de audio esta vacio".into());
+    }
+    Ok(parts)
+}
 // Work only on a derived WAV. Never rewrite the durable microphone PCM.
 // Ok(None) means nothing audible: uploading it only makes Whisper invent words.
 pub fn trimmed_copy(path: &Path) -> Result<Option<PathBuf>, String> {
@@ -546,31 +633,11 @@ pub fn trimmed_copy(path: &Path) -> Result<Option<PathBuf>, String> {
         .samples::<i16>()
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
-    let chunk = (spec.sample_rate as usize / 2).max(1);
-    let audible: Vec<bool> = samples
-        .chunks(chunk)
-        .map(|s| {
-            // Variance, not raw power: a microphone DC offset is not sound.
-            let n = s.len() as f64;
-            let mean = s.iter().map(|x| *x as f64 / 32768.).sum::<f64>() / n;
-            s.iter().map(|x| (*x as f64 / 32768. - mean).powi(2)).sum::<f64>() / n
-                > 0.005f64.powi(2)
-        })
-        .collect();
-    if !audible.iter().any(|x| *x) {
+    let Some(wav) = trim_pcm16_mono(&samples, spec.sample_rate) else {
         return Ok(None);
-    }
+    };
     let output = path.with_extension("trim.wav");
-    let mut writer = hound::WavWriter::create(&output, spec).map_err(|e| e.to_string())?;
-    for (i, block) in samples.chunks(chunk).enumerate() {
-        // Keep neighbouring half-seconds so quiet consonants and word tails survive.
-        if audible[i] || i > 0 && audible[i - 1] || i + 1 < audible.len() && audible[i + 1] {
-            for s in block {
-                writer.write_sample(*s).map_err(|e| e.to_string())?;
-            }
-        }
-    }
-    writer.finalize().map_err(|e| e.to_string())?;
+    fs::write(&output, &wav).map_err(|e| e.to_string())?;
     Ok(Some(output))
 }
 // Raw PCM + immutable format metadata remain the recovery source, even if a WAV is interrupted.
@@ -592,26 +659,9 @@ pub fn materialize(dir: &Path, part_bytes: usize) -> Result<Vec<PathBuf>, String
         if bytes.len() < 2 {
             break;
         }
+        let even = bytes.len() / 2 * 2;
         let output = dir.join(format!("part-{:04}.wav", parts.len()));
-        let mut wav = hound::WavWriter::create(
-            &output,
-            hound::WavSpec {
-                channels: 1,
-                sample_rate: m.sample_rate,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        for pair in bytes.chunks_exact(2) {
-            wav.write_sample(i16::from_le_bytes([pair[0], pair[1]]))
-                .map_err(|e| e.to_string())?;
-        }
-        wav.finalize().map_err(|e| e.to_string())?;
-        File::options()
-            .write(true)
-            .open(&output)
-            .and_then(|f| f.sync_all())
+        fs::write(&output, encode_pcm16_mono_wav(m.sample_rate, &bytes[..even]))
             .map_err(|e| e.to_string())?;
         parts.push(output);
     }

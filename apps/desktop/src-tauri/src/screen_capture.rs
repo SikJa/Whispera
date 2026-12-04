@@ -116,8 +116,11 @@ pub fn rounded_png(bytes: &[u8], scale: f64) -> Result<Vec<u8>, String> {
     rgba_png(&rounded_image(bytes, scale)?)
 }
 pub(crate) fn rounded_image(bytes: &[u8], scale: f64) -> Result<image::RgbaImage, String> {
-    let mut image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .map_err(|e| e.to_string())?.into_rgba8();
+    round_rgba(image, scale)
+}
+pub(crate) fn round_rgba(mut image: image::RgbaImage, scale: f64) -> Result<image::RgbaImage, String> {
     let (width, height) = image.dimensions();
     buffer_len(width, height)?;
     if !scale.is_finite() || scale <= 0. { return Err("Escala de captura invalida".into()); }
@@ -194,7 +197,7 @@ impl FrozenFrame {
         bmp.extend_from_slice(&self.bgra);
         bmp
     }
-    pub fn crop_png(&self, region: Region) -> Result<Vec<u8>, String> {
+    pub fn crop_rgba(&self, region: Region) -> Result<image::RgbaImage, String> {
         let x = region.x as i64 - self.region.x as i64;
         let y = region.y as i64 - self.region.y as i64;
         if x < 0 || y < 0 || x + region.width as i64 > self.region.width as i64
@@ -208,15 +211,27 @@ impl FrozenFrame {
             bytes.extend_from_slice(&self.bgra[start..start + region.width as usize * 4]);
         }
         opaque_rgba(&mut bytes);
-        encode_png(&bytes, region)
+        image::RgbaImage::from_raw(region.width, region.height, bytes)
+            .ok_or_else(|| "Dimensiones de captura invalidas".into())
+    }
+    pub fn crop_png(&self, region: Region) -> Result<Vec<u8>, String> {
+        let rgba = self.crop_rgba(region)?;
+        encode_png(rgba.as_raw(), region)
     }
 }
 #[cfg(windows)]
 pub fn freeze(region: Region) -> Result<FrozenFrame, String> {
+    freeze_with_flush(region, true)
+}
+#[cfg(windows)]
+pub fn freeze_with_flush(region: Region, flush_dwm: bool) -> Result<FrozenFrame, String> {
     let mut bytes = vec![0; buffer_len(region.width, region.height)?];
     unsafe {
-        // Commit pending hide/show changes so repeated captures never include old ink.
-        windows::Win32::Graphics::Dwm::DwmFlush().map_err(|e| e.to_string())?;
+        // Only flush DWM when an editor ink window was visible; otherwise skip
+        // waiting on a vsync that stretches under heavy GPU load.
+        if flush_dwm {
+            windows::Win32::Graphics::Dwm::DwmFlush().map_err(|e| e.to_string())?;
+        }
         let mut dc = CaptureDc {
             screen: GetDC(None),
             memory: HDC::default(),
@@ -284,6 +299,10 @@ pub fn freeze(region: Region) -> Result<FrozenFrame, String> {
 #[cfg(target_os = "macos")]
 pub fn freeze(region: Region) -> Result<FrozenFrame, String> {
     Ok(FrozenFrame { region, bgra: macos::snapshot(region, false)?, preview: Default::default() })
+}
+#[cfg(target_os = "macos")]
+pub fn freeze_with_flush(region: Region, _flush_dwm: bool) -> Result<FrozenFrame, String> {
+    freeze(region)
 }
 #[cfg(target_os = "macos")]
 pub fn png_with_ink(region: Region, ink: bool) -> Result<Vec<u8>, String> {

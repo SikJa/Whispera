@@ -12012,36 +12012,9 @@ export const no: TranslationKeys = {
   },
 };
 
+// Whispera ships in Spanish (with English fallback); keeping only those two in
+// TRANSLATIONS lets Vite tree-shake ~600 KB of unused locale objects out of the bundle.
 export const TRANSLATIONS: Record<string, TranslationKeys> = {
   'en': en,
   'es': es,
-  'fr': fr,
-  'de': de,
-  'it': it,
-  'pt': pt,
-  'ru': ru,
-  'ja': ja,
-  'ko': ko,
-  'zh-CN': zhCN,
-  'zh-TW': zhTW,
-  'hi': hi,
-  'ar': ar,
-  'fa': fa,
-  'bn': bn,
-  'tr': tr,
-  'vi': vi,
-  'pl': pl,
-  'nl': nl,
-  'sv': sv,
-  'id': id,
-  'uk': uk,
-  'el': el,
-  'cs': cs,
-  'ro': ro,
-  'hu': hu,
-  'da': da,
-  'fi': fi,
-  'th': th,
-  'he': he,
-  'no': no,
 };

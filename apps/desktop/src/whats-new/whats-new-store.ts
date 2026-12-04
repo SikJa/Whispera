@@ -37,15 +37,23 @@ export function shouldShowWhatsNew(version: string): boolean {
   }
 }
 
+function markSeen(version: string): void {
+  if (!version) return;
+  try {
+    localStorage.setItem(WHATS_NEW_STORAGE_KEY, version);
+  } catch {
+    // Sin almacenamiento solo vuelve a salir la próxima vez.
+  }
+}
+
 export function openWhatsNew(version = state.version): void {
+  // Mark as seen as soon as it is shown so closing the window or restarting
+  // never causes the same version's card to pop up again.
+  markSeen(version);
   if (!state.open) set({ open: true, session: state.session + 1, version });
 }
 
 export function closeWhatsNew(): void {
-  try {
-    if (state.version) localStorage.setItem(WHATS_NEW_STORAGE_KEY, state.version);
-  } catch {
-    // Sin almacenamiento solo vuelve a salir la próxima vez.
-  }
+  markSeen(state.version);
   set({ open: false });
 }

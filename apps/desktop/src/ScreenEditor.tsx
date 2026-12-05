@@ -4,14 +4,13 @@ import { PaletteContents } from './PalettePanel';
 import { selectionHex } from './palette';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { listenCapture as listen } from './capture-events';
-import { ArrowUpRight, Camera, ChevronLeft, ChevronRight, Circle, Triangle, Diamond, Hexagon, Star, MoreHorizontal, SlidersHorizontal, Pause, Play, Copy, Highlighter, Minus, MousePointer2, Pencil, Printer, Redo2, RotateCcw, Save, Square, SquareDashed, Trash2, Type, Undo2, X } from 'lucide-react';
-import { blurredTile, bounds, commit, constrained, emptyHistory, hitTest, isShape, paint, redo, undo, type Shape, type History, type Mark, type Point, type Tool } from './screen-annotations';
+import { ArrowUpRight, Camera, Check, ChevronLeft, ChevronRight, Circle, Triangle, Diamond, Hexagon, Star, MoreHorizontal, Pause, Play, Copy, Highlighter, Minus, MousePointer2, Pencil, Redo2, RotateCcw, Square, SquareDashed, Trash2, Type, Undo2, X } from 'lucide-react';
+import { blurredTile, bounds, commit, constrained, emptyHistory, fontSpec, hitTest, isShape, paint, redo, TEXT_FONTS, undo, type FontId, type Shape, type History, type Mark, type Point, type Tool } from './screen-annotations';
 import './screen-recorder.css';
 import './capture-line.css';
 import { showWhenReady } from './screen-ready';
 import CaptureFrame from './CaptureFrame';
 import {useCaptureDock} from './CaptureDock';
-import IndicatorArtwork from './IndicatorArtwork';
 import type {CaptureContext} from './EditableCaptureFrame';
 import { commandKey, isMac } from './platform';
 import {InkLayer} from './screen-ink-cache';
@@ -19,8 +18,8 @@ import {frozenImageType} from './frozen-image';
 
 type Context = CaptureContext;
 type Action = { action: string; value?: string };
-type Feedback = { tool: Tool; color: string; width: number; canUndo: boolean; canRedo: boolean; count: number; busy: boolean; error: string };
-const defaults: Feedback = { tool: 'pointer', color: '#ff4545', width: 3, canUndo: false, canRedo: false, count: 0, busy: false, error: '' };
+type Feedback = { tool: Tool; color: string; width: number; font: FontId; canUndo: boolean; canRedo: boolean; count: number; busy: boolean; error: string };
+const defaults: Feedback = { tool: 'pointer', color: '#ff4545', width: 3, font: 'sans', canUndo: false, canRedo: false, count: 0, busy: false, error: '' };
 const tools = [
   ['pointer', MousePointer2, 'Puntero / seleccionar', 'V'], ['pen', Pencil, 'Lápiz', 'P'], ['line', Minus, 'Línea', 'L'],
   ['arrow', ArrowUpRight, 'Flecha', 'A'], ['rectangle', Square, 'Recuadro', 'R'], ['highlight', Highlighter, 'Resaltador', 'H'],
@@ -29,8 +28,9 @@ const tools = [
 const shapes = [['rectangle',Square,'Rectángulo'],['ellipse',Circle,'Círculo / elipse'],['triangle',Triangle,'Triángulo'],['diamond',Diamond,'Rombo'],['hexagon',Hexagon,'Hexágono'],['star',Star,'Estrella']] as const;
 function preferences() {
   try { const p = JSON.parse(localStorage.getItem('whispera.ink.v1') ?? '{}');
-    return { color: /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : defaults.color, width: [2,3,5,8].includes(p.width) ? p.width : 3 };
-  } catch { return { color: defaults.color, width: 3 }; }
+    const font: FontId = TEXT_FONTS.some(f => f.id === p.font) ? p.font : 'sans';
+    return { color: /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : defaults.color, width: [2,3,5,8].includes(p.width) ? p.width : 3, font };
+  } catch { return { color: defaults.color, width: 3, font: 'sans' as FontId }; }
 }
 function shortcut(e: KeyboardEvent): Action | undefined {
   if ((e.target as HTMLElement).closest('input,textarea,select,[contenteditable="true"]')) return;
@@ -86,7 +86,19 @@ function Ink({ context }: { context: Context }) {
   const [version, setVersion] = useState(0), [options, setOptions] = useState(preferences);
   const [tool, setTool] = useState<Tool>('pointer'), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [text, setText] = useState<{ point: Point; value: string }>();
+  const textInputRef = useRef<HTMLInputElement>(null);
   const actions = useRef<(a: Action) => void>(() => {}), live = useRef(true), working = useRef(false);
+  useEffect(() => {
+    if (!text) return;
+    const focusInput = () => {
+      if ('__TAURI_INTERNALS__' in window) {
+        void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().setFocus()).catch(() => {});
+      }
+      textInputRef.current?.focus();
+    };
+    const id = requestAnimationFrame(focusInput);
+    return () => cancelAnimationFrame(id);
+  }, [text?.point.x, text?.point.y]);
   const shown = useRef(false), exporting = useRef(false);
   // A copy/save asked for while the frozen image still loads runs once it is ready, instead of
   // being dropped (the first Ctrl+C after a capture often arrived before the image did).
@@ -164,11 +176,12 @@ function Ink({ context }: { context: Context }) {
     finally { exporting.current = false; working.current = false; if (live.current) setBusy(false); }
   };
   actions.current = a => {
-    if (working.current && !['tool','color','width','close','escape','copy','save'].includes(a.action)) return;
+    if (working.current && !['tool','color','width','font','close','escape','copy','save'].includes(a.action)) return;
     setError('');
     if (a.action === 'tool') { selected.current = undefined; setTool(a.value as Tool); }
     else if (a.action === 'color' && /^#[0-9a-f]{6}$/i.test(a.value ?? '')) setOptions(o => ({ ...o, color: a.value! }));
     else if (a.action === 'width') setOptions(o => ({ ...o, width: Math.min(8,Math.max(2,Number(a.value)||3)) }));
+    else if (a.action === 'font' && TEXT_FONTS.some(f => f.id === a.value)) setOptions(o => ({ ...o, font: a.value as FontId }));
     else if (a.action === 'undo') { if (draft.current) draft.current = null; else history.current = undo(history.current); selected.current = undefined; changed(); }
     else if (a.action === 'redo') { history.current = redo(history.current); selected.current = undefined; changed(); }
     else if (a.action === 'clear' && history.current.present.length) { history.current = commit(history.current,[]); selected.current = undefined; changed(); }
@@ -253,8 +266,14 @@ function Ink({ context }: { context: Context }) {
     {context.kind==='image'&&!context.rect&&<CaptureFrame className="screen-image-frame" width={context.width} height={context.height} color={context.frame_color}/>}
     <canvas ref={canvas} style={context.kind === 'image' ? {borderRadius:Math.min(14,context.width/2,context.height/2)} : undefined} aria-label={context.kind === 'image' ? 'Editar captura' : 'Dibujar sobre video'} width={Math.round(context.width*context.scale)} height={Math.round(context.height*context.scale)}
       onPointerDown={e => {
-        if (e.button !== 0 || busy) return; e.preventDefault(); commitText(); const p = point(e); e.currentTarget.setPointerCapture(e.pointerId);
-        if (tool === 'text') { setText({point:p,value:''}); return; }
+        if (e.button !== 0 || busy) return;
+        const p = point(e);
+        if (tool === 'text') {
+          if (text) { commitText(); return; }
+          setText({ point: p, value: '' });
+          return;
+        }
+        e.preventDefault(); commitText(); e.currentTarget.setPointerCapture(e.pointerId);
         if (tool === 'pointer') {
           const mark = hitTest(history.current.present,p); selected.current = mark?.id;
           moving.current = mark ? { start:p,mark } : null; draft.current = mark ?? null; schedule(); return;
@@ -276,7 +295,45 @@ function Ink({ context }: { context: Context }) {
         } else history.current = commit(history.current,[...history.current.present,mark]);
         draft.current = null; moving.current = null; changed();
       }} onPointerCancel={() => { draft.current = null; moving.current = null; schedule(); }} />
-    {text && <input autoFocus className="screen-text-entry" aria-label="Texto de la marca" maxLength={300} style={{left:Math.min(text.point.x,Math.max(0,context.width-180)),top:Math.min(text.point.y,Math.max(0,context.height-40)),color:options.color,fontSize:14+options.width*3}} value={text.value} onChange={e => setText({...text,value:e.target.value})} onBlur={commitText} onKeyDown={e => { if(e.key==='Enter'){e.preventDefault();commitText();} if(e.key==='Escape'){e.stopPropagation();setText(undefined);} }} />}
+    {text && (() => {
+      const spec = fontSpec(options.font);
+      const left = Math.min(text.point.x, Math.max(0, context.width - 220));
+      const top = Math.min(text.point.y, Math.max(0, context.height - 44));
+      return (
+        <div className="screen-text-wrap" style={{ left, top }} onPointerDown={e => e.stopPropagation()}>
+          <div className="screen-text-fonts" role="group" aria-label="Tipografía">
+            {TEXT_FONTS.map(f => (
+              <button
+                key={f.id}
+                type="button"
+                aria-pressed={options.font === f.id}
+                style={{ fontFamily: f.family }}
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => { setOptions(o => ({ ...o, font: f.id })); textInputRef.current?.focus(); }}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <input
+            ref={textInputRef}
+            autoFocus
+            className="screen-text-entry"
+            aria-label="Texto de la marca"
+            placeholder="Escribí acá…"
+            maxLength={300}
+            style={{ color: options.color, fontSize: 14 + options.width * 3, fontFamily: spec.family, fontWeight: spec.weight }}
+            value={text.value}
+            onChange={e => setText({ ...text, value: e.target.value })}
+            onBlur={commitText}
+            onKeyDown={e => {
+              if (e.key === 'Enter') { e.preventDefault(); commitText(); }
+              if (e.key === 'Escape') { e.stopPropagation(); setText(undefined); }
+            }}
+          />
+        </div>
+      );
+    })()}
   </div>;
 }
 // "Press Esc again" in the middle of the recorded area. It lives in the existing
@@ -310,7 +367,7 @@ function VideoHud({context}:{context:Context}) {
   const label=status.phase==='starting'?'Iniciando…':paused?'En pausa':status.phase==='pausing'?'Pausando…':status.phase==='resuming'?'Reanudando…':status.phase==='saving'?'Preparando…':'Grabando';
   const time=status.phase==='starting'?'Iniciando…':`${Math.floor(status.seconds/60).toString().padStart(2,'0')}:${Math.floor(status.seconds%60).toString().padStart(2,'0')}`;
   return <div className="capture-hud capture-line-hud" data-compact="true" data-paused={paused} aria-label="Controles de video">
-    <div className="capture-dock-origin" data-settled={dock.settled}><div ref={dockElement} className="capture-hud-controls" style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties}>{dock.grip('controles de video')}<span className="capture-hud-time" title={label}><i/><output aria-label="Tiempo grabado">{time}</output></span>{status.notice&&<span role="status" className="capture-hud-esc"><kbd>Esc</kbd>{status.notice.replace(/^Apretá Esc /,"")}</span>}{!dock.compact&&<><IndicatorArtwork kind="camera" compact active={status.phase==='recording'}/><button disabled={busy||!['recording','paused'].includes(status.phase)} aria-label="Capturar imagen del video" title="Capturar y copiar el área grabada" onClick={()=>void run('screen_video_snapshot')}><Camera size={16}/></button><button disabled={busy||!['recording','paused'].includes(status.phase)} aria-label={paused?'Reanudar video':'Pausar video'} title={paused?'Reanudar':'Pausar'} onClick={()=>void run('screen_pause')}><span className="t-icon-swap" data-state={paused?'b':'a'}><span className="t-icon" data-icon="a"><Pause size={16}/></span><span className="t-icon" data-icon="b"><Play size={16}/></span></span></button></>}<button className="capture-stop" disabled={busy||!['recording','paused'].includes(status.phase)} aria-label="Detener video" title="Detener y guardar video" onClick={()=>void run('screen_stop')}><Square size={12} fill="currentColor"/></button>{!dock.compact&&<><button disabled={busy||['saving','cancelling'].includes(status.phase)} aria-label="Cancelar video" title="Cancelar y descartar el video" onClick={()=>void run('screen_cancel')}><X size={16}/></button></>}{dock.sizing('controles de video')}<button aria-label={dock.compact?'Expandir controles de video':'Contraer controles de video'} title={dock.compact?'Expandir controles':'Contraer controles'} onClick={()=>void dock.change({compact:!dock.compact})}>{dock.compact?<ChevronRight size={15}/>:<ChevronLeft size={15}/>}</button></div></div>
+    <div className="capture-dock-origin" data-settled={dock.settled}><div ref={dockElement} className="capture-hud-controls" style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties}>{dock.grip('controles de video')}<span className="capture-hud-time" title={label}><i/><output aria-label="Tiempo grabado">{time}</output></span>{status.notice&&<span role="status" className="capture-hud-esc"><kbd>Esc</kbd>{status.notice.replace(/^Apretá Esc /,"")}</span>}{!dock.compact&&<><button disabled={busy||!['recording','paused'].includes(status.phase)} aria-label="Capturar imagen del video" title="Capturar y copiar el área grabada" onClick={()=>void run('screen_video_snapshot')}><Camera size={14}/></button><button disabled={busy||!['recording','paused'].includes(status.phase)} aria-label={paused?'Reanudar video':'Pausar video'} title={paused?'Reanudar':'Pausar'} onClick={()=>void run('screen_pause')}><span className="t-icon-swap" data-state={paused?'b':'a'}><span className="t-icon" data-icon="a"><Pause size={14}/></span><span className="t-icon" data-icon="b"><Play size={14}/></span></span></button></>}<button className="capture-stop" disabled={busy||!['recording','paused'].includes(status.phase)} aria-label="Detener video" title="Detener y guardar video" onClick={()=>void run('screen_stop')}><span className="capture-stop-glyph"/></button>{!dock.compact&&<><button disabled={busy||['saving','cancelling'].includes(status.phase)} aria-label="Regrabar video" title="Regrabar desde cero" onClick={()=>void run('screen_restart')}><RotateCcw size={14}/></button><button disabled={busy||['saving','cancelling'].includes(status.phase)} aria-label="Cancelar video" title="Cancelar y descartar el video" onClick={()=>void run('screen_cancel')}><X size={14}/></button></>}{dock.sizing('controles de video')}<button aria-label={dock.compact?'Expandir controles de video':'Contraer controles de video'} title={dock.compact?'Expandir controles':'Contraer controles'} onClick={()=>void dock.change({compact:!dock.compact})}>{dock.compact?<ChevronRight size={13}/>:<ChevronLeft size={13}/>}</button></div></div>
     {(error||status.error)&&<div role="alert" className="capture-hud-error">{error||status.error}</div>}
   </div>;
 }
@@ -335,13 +392,22 @@ function useEditorControls(context:Context) {
 }
 function ImageActions({context}:{context:Context}) {
   const {feedback,send,notice,setError}=useEditorControls(context);
+  const [copied,setCopied]=useState(false);
   const dockElement=useRef<HTMLDivElement>(null);
   const dock=useCaptureDock(context.id,dockElement,setError);
-  return <div className="capture-dock-origin" data-settled={dock.settled}><div ref={dockElement} style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties} className="capture-image-actions" aria-label="Acciones de captura">{dock.grip('acciones de captura')}<IndicatorArtwork kind="camera" compact/>
-    <button className="capture-copy" disabled={feedback.busy} title={`Copiar (${commandKey}+C)`} onClick={()=>void send({action:'copy'})}><Copy size={17}/>Copiar</button>
-    {!dock.compact&&<><button disabled={feedback.busy} title={`Guardar PNG (${commandKey}+S)`} aria-label="Guardar imagen" onClick={()=>void send({action:'save'})}><Save size={18}/></button>
-    <button disabled={feedback.busy} title="Imprimir" aria-label="Imprimir imagen" onClick={()=>void send({action:'print'})}><Printer size={18}/></button>
-    <button disabled={feedback.busy} title="Volver a seleccionar" aria-label="Volver a seleccionar" onClick={()=>void send({action:'reselect'})}><RotateCcw size={18}/></button></>}{dock.sizing('acciones de captura')}<button aria-label={dock.compact?'Expandir acciones de captura':'Contraer acciones de captura'} title={dock.compact?'Expandir acciones':'Contraer acciones'} onClick={()=>void dock.change({compact:!dock.compact})}>{dock.compact?<ChevronRight size={15}/>:<ChevronLeft size={15}/>}</button>
+  const copyNow = async () => {
+    setCopied(true);
+    await new Promise(r => setTimeout(r, 220));
+    await send({action:'copy'});
+  };
+  return <div className="capture-dock-origin" data-settled={dock.settled}><div ref={dockElement} style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties} className="capture-image-actions" aria-label="Acciones de captura">
+    <button className="capture-copy" data-copied={copied} disabled={feedback.busy} title={`Copiar (${commandKey}+C)`} onClick={()=>void copyNow()}>
+      <span className="t-icon-swap" data-state={copied?'b':'a'}>
+        <span className="t-icon" data-icon="a"><Copy size={14}/></span>
+        <span className="t-icon" data-icon="b"><Check size={14} strokeWidth={2.4}/></span>
+      </span>
+      <span>{copied ? 'Copiado' : 'Copiar'}</span>
+    </button>
     {notice}
   </div></div>;
 }
@@ -351,7 +417,7 @@ function Toolbar({ context }: { context:Context }) {
   const dock=useCaptureDock(context.id,dockElement,setError,async()=>{clearTimeout(timer.current);++epoch.current;setPanel(undefined);setClosing(false);setLayout({railX:4,railY:4,menuX:58,menuY:4});await invoke('screen_tools_panel',{id:context.id,open:false,compact:dock.compact,anchor:0,panelHeight:100});});
   const compact=dock.compact;
   const [shape,setShape]=useState<Shape>('rectangle');
-  const [panel,setPanel]=useState<'shapes'|'color'|'width'|'more'>();
+  const [panel,setPanel]=useState<'shapes'|'fonts'|'color'|'width'|'more'>();
   const [closing,setClosing]=useState(false);
   const [layout,setLayout]=useState({railX:4,railY:4,menuX:58,menuY:4});
   const timer=useRef<ReturnType<typeof setTimeout>>(undefined), epoch=useRef(0);
@@ -393,16 +459,24 @@ function Toolbar({ context }: { context:Context }) {
   return <><div className="capture-dock-origin" data-settled={dock.settled} style={{left:layout.railX,top:layout.railY}}><div ref={dockElement} className="capture-toolbar capture-line" style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties} data-horizontal={!!dock.horizontal} data-session={context.id} data-compact={compact} aria-label="Herramientas de captura">
     {dock.grip('herramientas')}
     {compact ? <button className="capture-pointer" aria-label="Usar mouse normal" title="Volver al mouse (V)" aria-pressed={feedback.tool==='pointer'} onClick={()=>void send({action:'tool',value:'pointer'})}><MousePointer2 size={18}/></button> : <>
-      <div className="capture-tool-list" role="toolbar" aria-label="Dibujo" aria-orientation={dock.horizontal?'horizontal':'vertical'}>{tools.map(([name,Icon,label,key])=>name==='rectangle'?<button key={name} title="Formas" aria-label="Formas" aria-expanded={panel==='shapes'&&!closing} aria-pressed={isShape(feedback.tool)} disabled={feedback.busy} onClick={e=>void openPanel('shapes',e.currentTarget)}><ShapeIcon size={17}/></button>:<button key={name} title={`${label} (${key})`} aria-label={label} aria-pressed={feedback.tool===name} disabled={feedback.busy} onClick={()=>void send({action:'tool',value:name})}><Icon size={17} strokeWidth={1.7}/></button>)}</div>
-      <div className="capture-line-history" role="group" aria-label="Historial"><button title={`Deshacer (${commandKey}+Z)`} aria-label="Deshacer" disabled={!feedback.canUndo||feedback.busy} onClick={()=>void send({action:'undo'})}><Undo2 size={17} strokeWidth={1.7}/></button><button title={`Rehacer (${commandKey}+Y o ${commandKey}+Shift+Z)`} aria-label="Rehacer" disabled={!feedback.canRedo||feedback.busy} onClick={()=>void send({action:'redo'})}><Redo2 size={17} strokeWidth={1.7}/></button></div>
-      <div className="capture-line-style"><button aria-label="Elegir color" title="Color del trazo" aria-expanded={panel==='color'&&!closing} onClick={e=>void openPanel('color',e.currentTarget)}><i className="capture-line-swatch" style={{background:feedback.color}}/></button><button title="Grosor" aria-label="Grosor" aria-expanded={panel==='width'&&!closing} onClick={e=>void openPanel('width',e.currentTarget)}><SlidersHorizontal size={17}/></button><button title="Más herramientas" aria-label="Más herramientas" aria-expanded={panel==='more'&&!closing} onClick={e=>void openPanel('more',e.currentTarget)}><MoreHorizontal size={17}/></button></div>
+      <div className="capture-tool-list" role="toolbar" aria-label="Dibujo" aria-orientation={dock.horizontal?'horizontal':'vertical'}>{tools.map(([name,Icon,label,key])=>name==='rectangle'
+        ? <button key={name} title="Rectángulo (clic de nuevo o clic derecho para otras formas)" aria-label="Formas" aria-expanded={panel==='shapes'&&!closing} aria-pressed={isShape(feedback.tool)} disabled={feedback.busy}
+            onClick={e=>{ if(!isShape(feedback.tool)){ void send({action:'tool',value:shape}); } else { void openPanel('shapes',e.currentTarget); } }}
+            onContextMenu={e=>{ e.preventDefault(); void openPanel('shapes',e.currentTarget); }}><ShapeIcon size={15} strokeWidth={1.75}/></button>
+        : name==='text'
+        ? <button key={name} title="Texto (T · clic de nuevo para tipografía)" aria-label={label} aria-expanded={panel==='fonts'&&!closing} aria-pressed={feedback.tool==='text'} disabled={feedback.busy}
+            onClick={e=>{ if(feedback.tool!=='text'){ void send({action:'tool',value:'text'}); } else { void openPanel('fonts',e.currentTarget); } }}
+            onContextMenu={e=>{ e.preventDefault(); void openPanel('fonts',e.currentTarget); }}><Icon size={15} strokeWidth={1.75}/></button>
+        : <button key={name} title={`${label} (${key})`} aria-label={label} aria-pressed={feedback.tool===name} disabled={feedback.busy} onClick={()=>void send({action:'tool',value:name})}><Icon size={15} strokeWidth={1.75}/></button>)}</div>
+      <div className="capture-line-history" role="group" aria-label="Historial"><button title={`Deshacer (${commandKey}+Z)`} aria-label="Deshacer" disabled={!feedback.canUndo||feedback.busy} onClick={()=>void send({action:'undo'})}><Undo2 size={15} strokeWidth={1.75}/></button><button title={`Rehacer (${commandKey}+Y o ${commandKey}+Shift+Z)`} aria-label="Rehacer" disabled={!feedback.canRedo||feedback.busy} onClick={()=>void send({action:'redo'})}><Redo2 size={15} strokeWidth={1.75}/></button></div>
+      <div className="capture-line-style"><button aria-label="Elegir color" title="Color del trazo" aria-expanded={panel==='color'&&!closing} onClick={e=>void openPanel('color',e.currentTarget)}><i className="capture-line-swatch" style={{background:feedback.color}}/></button><button title="Grosor del trazo" aria-label="Grosor" aria-expanded={panel==='width'&&!closing} onClick={e=>void openPanel('width',e.currentTarget)}><i className="capture-line-width-dot" style={{width:4+feedback.width,height:4+feedback.width}}/></button><button title="Más herramientas" aria-label="Más herramientas" aria-expanded={panel==='more'&&!closing} onClick={e=>void openPanel('more',e.currentTarget)}><MoreHorizontal size={15} strokeWidth={1.75}/></button></div>
     </>}
     <div className="capture-tool-header capture-orientation">{dock.rotate()}<button aria-label={compact?'Expandir herramientas':'Contraer herramientas'} title={compact?'Expandir herramientas':'Contraer herramientas'} onClick={()=>void toggleCompact()}>{compact?<ChevronRight size={17}/>:<ChevronLeft size={17}/>}</button></div>
     {dock.sizing('herramientas')}
     {notice}
   </div></div>{panel&&<div ref={panelElement} className={`capture-line-panel t-dropdown ${closing?'is-closing':'is-open'}`} style={{left:layout.menuX,top:layout.menuY}} data-origin="top-center" role="dialog" aria-label={panel==='shapes'?'Formas':panel==='color'?'Color del trazo':panel==='width'?'Grosor':'Más herramientas'}>
     {panel==='more'&&dock.reset()}
-    {panel==='color'?<div className="palette-dialog"><PaletteContents title="Color del trazo" value={{base:'black',hex:feedback.color}} onChange={value=>void send({action:'color',value:selectionHex(value)})} close={closePanel}/></div>:<><div className="capture-panel-heading">{panel==='shapes'?'Formas':panel==='width'?'Grosor':'Más herramientas'}<button title="Cerrar panel" aria-label="Cerrar panel" onClick={closePanel}><X size={15}/></button></div>
-    {panel==='shapes'?<div className="capture-shapes">{shapes.map(([name,Icon,label])=><button key={name} aria-label={label} aria-pressed={feedback.tool===name} onClick={()=>{setShape(name);void choose(name);}}><Icon size={22}/><span>{label==='Círculo / elipse'?'Elipse':label}</span></button>)}</div>:panel==='width'?<div className="capture-stroke-options">{([[2,'Fino'],[3,'Normal'],[5,'Medio'],[8,'Grueso']] as const).map(([width,label])=><button key={width} aria-label={`Grosor ${label.toLowerCase()}`} aria-pressed={feedback.width===width} onClick={()=>void send({action:'width',value:String(width)})}><i style={{height:width}}/>{width} px</button>)}</div>:<div className="capture-menu-actions">{([['delete',X,'Eliminar selección',!feedback.count],['clear',Trash2,'Borrar todas las marcas',!feedback.count]] as const).map(([action,Icon,label,disabled])=><button key={action} disabled={disabled||feedback.busy} onClick={()=>void send({action})}><Icon size={16}/>{label}</button>)}</div>}</>}
+    {panel==='color'?<div className="palette-dialog"><PaletteContents title="Color del trazo" value={{base:'black',hex:feedback.color}} onChange={value=>void send({action:'color',value:selectionHex(value)})} close={closePanel}/></div>:<><div className="capture-panel-heading">{panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='width'?'Grosor':'Más herramientas'}<button title="Cerrar panel" aria-label="Cerrar panel" onClick={closePanel}><X size={15}/></button></div>
+    {panel==='shapes'?<div className="capture-shapes">{shapes.map(([name,Icon,label])=><button key={name} aria-label={label} aria-pressed={feedback.tool===name} onClick={()=>{setShape(name);void choose(name);}}><Icon size={22}/><span>{label==='Círculo / elipse'?'Elipse':label}</span></button>)}</div>:panel==='fonts'?<div className="capture-menu-actions">{TEXT_FONTS.map(f=><button key={f.id} aria-pressed={feedback.font===f.id} style={{fontFamily:f.family,fontWeight:f.weight}} onClick={()=>{void send({action:'font',value:f.id});closePanel();}}>{f.label}<span style={{marginLeft:'auto',opacity:.55,fontSize:11}}>Aa</span></button>)}</div>:panel==='width'?<div className="capture-stroke-options">{([[2,'Fino'],[3,'Normal'],[5,'Medio'],[8,'Grueso']] as const).map(([width,label])=><button key={width} aria-label={`Grosor ${label.toLowerCase()}`} aria-pressed={feedback.width===width} onClick={()=>void send({action:'width',value:String(width)})}><i style={{height:width}}/>{width} px</button>)}</div>:<div className="capture-menu-actions">{([['delete',X,'Eliminar selección',!feedback.count],['clear',Trash2,'Borrar todas las marcas',!feedback.count]] as const).map(([action,Icon,label,disabled])=><button key={action} disabled={disabled||feedback.busy} onClick={()=>void send({action})}><Icon size={16}/>{label}</button>)}</div>}</>}
   </div>}</>;
 }

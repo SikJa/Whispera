@@ -22,12 +22,13 @@ import FloatingRecorder from "./FloatingRecorder";
 import FileImport from './FileImport';
 import ScreenRecorder, { ScreenOverlay, ScreenIndicator } from './ScreenRecorder';
 import { ScreenInk, ScreenTools, ScreenHud } from './ScreenEditor';
+const DocksPreview = React.lazy(() => import('./DocksPreview'));
 import ScreenFrozen from './ScreenFrozen';
 import SoundLab from "./SoundLab";
 import SoundSettings from "./SoundSettings";
 import WindowChrome from "./WindowChrome";
 import SettingsSidebar from "./SettingsSidebar";
-import { Pencil, Volume2, RotateCcw, Play, ChevronLeft, ChevronRight, ClipboardList as CopyButtonIcon } from 'lucide-react';
+import { Pencil, Volume2, RotateCcw, Play, ChevronLeft, ChevronRight, ClipboardList as CopyButtonIcon, Eye, EyeOff } from 'lucide-react';
 import { invoke } from "@tauri-apps/api/core";
 import { selectionHex } from "./palette";
 import * as api from "./client";
@@ -77,6 +78,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [key, setKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
   const [search, setSearch] = useState("");
   const [source, setSource] = useState("");
   const [target, setTarget] = useState("");
@@ -139,7 +141,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
       <section className="desktop-content">
         <div className="page-heading"><div><h1>{title}</h1><p>{descriptions[route]}</p></div><AutoSaveStatus save={autosave}/></div>
         {message && <div className="notice" role="status">{message}<button aria-label="Cerrar aviso" onClick={() => setMessage("")}><X size={14} /></button></div>}
-        <div className="settings-section">
+        <div className="settings-section t-panel-reveal" key={route}>
         {route==='updates'&&<UpdatesPanel updater={updater}/>}
         {route==='application'&&<ApplicationSettings/>}
         {route === 'screen' && <ScreenRecorder />}
@@ -147,20 +149,37 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
         {route==='sounds'&&<SoundSettings settings={data.settings} patch={patch} onError={setMessage}/>}
         {route==='diagnostics'&&<><div className="form-row"><label htmlFor="watchdog">Recuperar interfaz sin respuesta</label><SettingsSwitch id="watchdog" label="Vigilancia de interfaz" checked={data.settings.watchdog} onChange={v=>patch({watchdog:v})}/></div><button disabled={!api.native||busy} onClick={()=>run(()=>invoke('restart_app'),'Reiniciando')}><RotateCcw size={16}/>Reiniciar Whispera</button></>}
         {route === "transcription" && <>
-          <LocalEngine settings={data.settings} patch={patch} onError={setMessage} />
-          {(data.settings.transcriptionEngine??"groq")==="groq"&&<div className="provider-line"><div className="provider-logo"><AudioLines size={22} /></div><div><h2>Groq</h2><p>Proveedor de transcripción</p></div><span className="state-tag"><i />{data.keyConfigured ? "Clave guardada" : "Sin conectar"}</span></div>}
-          <h3>Voz e idioma</h3>
-          {(data.settings.transcriptionEngine??"groq")==="groq"&&<div className="form-row"><label htmlFor="model">Modelo</label><select id="model" value={data.settings.model} onChange={e => patch({ model: e.target.value })}><option value="whisper-large-v3-turbo">Whisper Large v3 Turbo</option><option value="whisper-large-v3">Whisper Large v3</option></select></div>}
-          <div className="form-row"><label htmlFor="language">Idioma del audio</label><select id="language" value={data.settings.language} onChange={e => patch({ language: e.target.value })}><option value="es">Español</option><option value="en">English</option><option value="pt">Português</option><option value="auto">Detectar automáticamente</option></select></div>
-          <MicrophoneSelect value={data.settings.microphone ?? ""} onChange={microphone => patch({ microphone })} />
-          <h3>Conexión</h3><div className="key-line"><label htmlFor="key">Clave API de Groq <span>Almacenada en {credentialStore}</span></label><div><input id="key" type="password" autoComplete="off" value={key} placeholder={data.keyConfigured ? "••••••••••••••••" : "gsk_…"} onChange={e => setKey(e.target.value)} onBlur={()=>{if(key.trim()&&api.native)void run(async()=>{await api.saveKey(key);setKey("");},`Clave guardada automáticamente en ${credentialStore}`);}} /></div></div>
-          
-          <GroqKeyGuide />
+          <LocalEngine settings={data.settings} patch={patch} onError={setMessage} keyConfigured={data.keyConfigured} />
+          <h3>{(data.settings.transcriptionEngine??"groq")==="groq" ? "Conexión con Groq" : "Respaldo para videos"}</h3>
+          <div className="swift-group">
+            <div className="swift-row">
+              <label htmlFor="key">
+                Clave API de Groq
+                <span>{credentialStore}</span>
+              </label>
+              <div className="swift-key-controls">
+                <input id="key" aria-label="Clave API de Groq" type={showKey ? "text" : "password"} autoComplete="off" value={key} placeholder={data.keyConfigured ? "••••••••••••••••" : "gsk_…"} onChange={e => setKey(e.target.value)} onBlur={()=>{if(key.trim()&&api.native)void run(async()=>{await api.saveKey(key);setKey("");},`Clave guardada automáticamente en ${credentialStore}`);}} />
+                <button type="button" aria-label={showKey ? "Ocultar clave" : "Mostrar clave"} title={showKey ? "Ocultar clave" : "Mostrar clave"} onClick={() => setShowKey(v => !v)}>{showKey ? <EyeOff size={15}/> : <Eye size={15}/>}</button>
+                {key.trim() && <button type="button" className="swift-primary" disabled={busy || !api.native} onClick={() => void run(async()=>{await api.saveKey(key);setKey("");},`Clave guardada en ${credentialStore}`)}>Guardar</button>}
+              </div>
+            </div>
+            {(data.settings.transcriptionEngine??"groq")==="groq" && <div className="swift-guide-wrap"><GroqKeyGuide /></div>}
+          </div>
 
-          <h3>Al terminar</h3><div className="form-row"><label htmlFor="copy">Copiar automáticamente<span>El texto queda en tu portapapeles.</span></label><SettingsSwitch id="copy" label="Copiar al finalizar" checked={data.settings.autoCopy} onChange={checked => patch({ autoCopy: checked })} /></div>
-          <div className="form-row"><label htmlFor="paste">Pegar en el destino original</label><SettingsSwitch id="paste" label="Pegar al finalizar dictado" checked={data.settings.autoPaste} onChange={checked=>patch({autoPaste:checked})}/></div>
-          <div className="form-row"><label htmlFor="incremental">Transcribir mientras grabo</label><SettingsSwitch id="incremental" label="Transcripcion anticipada" checked={data.settings.incrementalTranscription} onChange={checked=>patch({incrementalTranscription:checked})}/></div>
-          <div className="form-row"><label htmlFor="trim">Reducir silencios en el envío</label><SettingsSwitch id="trim" label="Recortar silencios" checked={data.settings.trimSilence} onChange={checked=>patch({trimSilence:checked})}/></div>
+          <h3>Voz e idioma</h3>
+          <div className="swift-group">
+            {(data.settings.transcriptionEngine??"groq")==="groq"&&<div className="form-row"><label htmlFor="model">Modelo</label><select id="model" value={data.settings.model} onChange={e => patch({ model: e.target.value })}><option value="whisper-large-v3-turbo">Whisper Large v3 Turbo</option><option value="whisper-large-v3">Whisper Large v3</option></select></div>}
+            <div className="form-row"><label htmlFor="language">Idioma del audio</label><select id="language" value={data.settings.language} onChange={e => patch({ language: e.target.value })}><option value="es">Español</option><option value="en">English</option><option value="pt">Português</option><option value="auto">Detectar automáticamente</option></select></div>
+            <MicrophoneSelect value={data.settings.microphone ?? ""} onChange={microphone => patch({ microphone })} />
+          </div>
+
+          <h3>Al terminar</h3>
+          <div className="swift-group">
+            <div className="form-row"><label htmlFor="copy">Copiar automáticamente<span>El texto queda en tu portapapeles.</span></label><SettingsSwitch id="copy" label="Copiar al finalizar" checked={data.settings.autoCopy} onChange={checked => patch({ autoCopy: checked })} /></div>
+            <div className="form-row"><label htmlFor="paste">Pegar en el destino original</label><SettingsSwitch id="paste" label="Pegar al finalizar dictado" checked={data.settings.autoPaste} onChange={checked=>patch({autoPaste:checked})}/></div>
+            <div className="form-row"><label htmlFor="incremental">Transcribir mientras grabo</label><SettingsSwitch id="incremental" label="Transcripcion anticipada" checked={data.settings.incrementalTranscription} onChange={checked=>patch({incrementalTranscription:checked})}/></div>
+            <div className="form-row"><label htmlFor="trim">Reducir silencios en el envío</label><SettingsSwitch id="trim" label="Recortar silencios" checked={data.settings.trimSilence} onChange={checked=>patch({trimSilence:checked})}/></div>
+          </div>
           <div className="page-actions"><Button variant="secondary" size="lg" disabled={busy || !api.native} onClick={() => run(()=>invoke('open_import'), "Ventana de audio abierta") }><Upload data-icon="inline-start" />Transcribir archivo</Button></div>
         </>}
 
@@ -169,7 +188,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
           <form className="dictionary-add" onSubmit={e => { e.preventDefault(); if (!busy && source.trim() && target.trim()) run(async () => { const updated={id:editingRule??crypto.randomUUID(),source:source.trim(),target:target.trim(),enabled:data.rules.find(r=>r.id===editingRule)?.enabled??true}; await api.saveRules(editingRule?data.rules.map(r=>r.id===editingRule?updated:r):[...data.rules,updated], data.rules); setSource(""); setTarget(""); setEditingRule(undefined); }, "Corrección guardada"); }}><input aria-label="Palabra detectada" placeholder="Palabra detectada" value={source} onChange={e => setSource(e.target.value)} required /><span>→</span><input aria-label="Corrección" placeholder="Corrección" value={target} onChange={e => setTarget(e.target.value)} required /><button aria-label={editingRule?'Guardar corrección':'Agregar corrección'} disabled={busy}>{editingRule?<Check size={18}/>:<Plus size={18} />}</button></form>
           {editingRule&&<button className="text-link" onClick={()=>{setEditingRule(undefined);setSource('');setTarget('');}}>Cancelar edición</button>}
           <div className="table-head"><span>DETECTADO</span><span>REEMPLAZAR POR</span><span>ACTIVA</span></div>
-          {rules.map(rule => <div className="rule-row" key={rule.id}><span>{rule.source}</span><strong>{rule.target}</strong><input type="checkbox" aria-label={`Activar ${rule.source}`} disabled={busy} checked={rule.enabled} onChange={e => run(() => api.saveRules(data.rules.map(r => r.id === rule.id ? { ...r, enabled: e.target.checked } : r), data.rules), "Regla actualizada")} /><div className="rule-tools"><button aria-label={`Editar ${rule.source}`} disabled={busy} onClick={()=>{setEditingRule(rule.id);setSource(rule.source);setTarget(rule.target);}}><Pencil size={15}/></button><button aria-label={`Eliminar ${rule.source}`} disabled={busy} onClick={() => run(() => api.saveRules(data.rules.filter(r => r.id !== rule.id), data.rules), "Regla eliminada")}><Trash2 size={15} /></button></div></div>)}
+          {rules.length > 0 && <div className="swift-group">{rules.map(rule => <div className="rule-row" key={rule.id}><span>{rule.source}</span><strong>{rule.target}</strong><input type="checkbox" aria-label={`Activar ${rule.source}`} disabled={busy} checked={rule.enabled} onChange={e => run(() => api.saveRules(data.rules.map(r => r.id === rule.id ? { ...r, enabled: e.target.checked } : r), data.rules), "Regla actualizada")} /><div className="rule-tools"><button aria-label={`Editar ${rule.source}`} disabled={busy} onClick={()=>{setEditingRule(rule.id);setSource(rule.source);setTarget(rule.target);}}><Pencil size={15}/></button><button aria-label={`Eliminar ${rule.source}`} disabled={busy} onClick={() => run(() => api.saveRules(data.rules.filter(r => r.id !== rule.id), data.rules), "Regla eliminada")}><Trash2 size={15} /></button></div></div>)}</div>}
           {!rules.length && <div className="empty-state"><BookOpen size={25} /><h2>Sin correcciones</h2><p>Los nombres y términos guardados aparecerán aquí.</p></div>}
         </>}
 
@@ -189,7 +208,6 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
           </div>
           <h3 className="settings-list-title">Otros indicadores</h3>
           <div className="settings-list" aria-label="Otros indicadores">
-            <div className="form-row"><label>Capturas y video<span>Cámara de cine · fondo transparente</span></label><div className="appearance-indicators"><IndicatorArtwork kind="camera" compact/></div></div>
             <div className="form-row"><label>{isMac ? 'Icono de barra de menús' : 'Icono de bandeja'}<span>Cristal</span></label><div className="tray-samples"><span><img src="/cristal/16x16.png" width="16" height="16" alt="Icono 16 píxeles" />16 px</span><span><img src="/cristal/24x24.png" width="24" height="24" alt="Icono 24 píxeles" />24 px</span><span><img src="/cristal/32x32.png" width="32" height="32" alt="Icono 32 píxeles" />32 px</span></div></div>
           </div>
         </>}
@@ -225,6 +243,7 @@ if(!view||view==='settings')document.documentElement.dataset.settingsShell='true
 if (view?.startsWith('screen-')) document.documentElement.dataset.screenSelect = 'true';
 if (view === "record") document.documentElement.dataset.floating = "true";
 if(api.native&&view!=='screen-freeze'){ const stopHeartbeat=startHeartbeat(); import.meta.hot?.dispose(stopHeartbeat); }
-createRoot(document.getElementById("root")!).render(view === 'video-trim' ? <VideoTrim/> : view === 'screen-freeze' ? <ScreenFrozen/> : view === 'screen-select' ? <ScreenOverlay /> : view === 'screen-ink' ? <ScreenInk/> : view === 'screen-hud' ? <ScreenHud/> : view === 'screen-tools' ? <ScreenTools/> : view === 'screen-indicator' ? <ScreenIndicator /> : view === "import" ? <FileImport/> : view === "sounds" ? <SoundLab /> : view === "recorder" ? <RecorderPreview /> : view === "record" ? <FloatingRecorder /> : view === "details" ? <Recorder /> : <SettingsRoot/>);
+createRoot(document.getElementById("root")!).render(view === 'docks-preview' ? <React.Suspense fallback={null}><DocksPreview/></React.Suspense> : view === 'video-trim' ? <VideoTrim/> : view === 'screen-freeze' ? <ScreenFrozen/> : view === 'screen-select' ? <ScreenOverlay /> : view === 'screen-ink' ? <ScreenInk/> : view === 'screen-hud' ? <ScreenHud/> : view === 'screen-tools' ? <ScreenTools/> : view === 'screen-indicator' ? <ScreenIndicator /> : view === "import" ? <FileImport/> : view === "sounds" ? <SoundLab /> : view === "recorder" ? <RecorderPreview /> : view === "record" ? <FloatingRecorder /> : view === "details" ? <Recorder /> : <SettingsRoot/>);
 
 import './plum-theme.css';
+import './swift-settings.css';

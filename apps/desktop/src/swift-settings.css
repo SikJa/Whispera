@@ -1,0 +1,329 @@
+/* Apple SwiftUI System Settings grouped inset surfaces + transitions.dev motion tokens */
+:root {
+  --tabs-dur: 250ms;
+  --tabs-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --tabs-text-muted: var(--app-muted, rgba(245, 244, 239, 0.62));
+  --tabs-text-active: var(--app-ink, #f8f7f4);
+  --tabs-bar-bg: rgba(255, 255, 255, 0.06);
+  --tabs-pill-bg: rgba(255, 255, 255, 0.14);
+  --swift-surface: rgba(255, 255, 255, 0.055);
+  --swift-surface-hover: rgba(255, 255, 255, 0.085);
+  --swift-border: rgba(255, 255, 255, 0.11);
+  --swift-hairline: rgba(255, 255, 255, 0.075);
+}
+
+/* Genuine ultra-thin frosted glass window so desktop wallpaper shows softly behind Acrylic */
+.settings-window {
+  background: color-mix(in srgb, var(--app-background, #16131a) 36%, transparent) !important;
+}
+.desktop-app .settings-sidebar {
+  background: color-mix(in srgb, var(--app-surface, #1e1824) 30%, transparent) !important;
+  border: 1px solid rgba(255, 255, 255, 0.11) !important;
+  box-shadow: none !important;
+}
+
+/* SwiftUI Section headers & grouped inset lists */
+.desktop-content .swift-section-label,
+.desktop-content h3 {
+  font-size: 12px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  color: var(--app-muted, rgba(245, 244, 239, 0.62));
+  margin: 22px 0 8px 14px;
+}
+.swift-group {
+  display: flex;
+  flex-direction: column;
+  border-radius: 13px;
+  border: 1px solid var(--swift-border);
+  background: var(--swift-surface);
+  overflow: hidden;
+}
+.swift-group > .form-row,
+.swift-group > .swift-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 50px;
+  padding: 10px 16px;
+  margin: 0;
+}
+.swift-group > .form-row + .form-row::before,
+.swift-group > .swift-row + .swift-row::before,
+.swift-group > .form-row + .swift-row::before,
+.swift-group > .swift-row + .form-row::before,
+.swift-group > .local-model + .local-model::before,
+.swift-group > .sound-row + .sound-row::before,
+.swift-group > .rule-row + .rule-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  background: var(--swift-hairline);
+  pointer-events: none;
+}
+.swift-group .form-row select,
+.swift-group .form-row input:not([type=range]):not([type=color]):not([type=checkbox]) {
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+}
+.swift-group .form-row select:hover,
+.swift-group .form-row input:not([type=range]):not([type=color]):not([type=checkbox]):hover {
+  background: rgba(0, 0, 0, 0.30);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+/* transitions.dev #16 — Sliding segmented control (Apple SwiftUI Picker .segmented) */
+.t-tabs {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--swift-border);
+  background: var(--tabs-bar-bg);
+}
+.desktop-app .t-tab {
+  position: relative;
+  appearance: none;
+  border: 0 !important;
+  background: transparent !important;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 7px;
+  color: var(--tabs-text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  z-index: 1;
+  cursor: pointer;
+  transition: color var(--tabs-dur) var(--tabs-ease);
+}
+.desktop-app .t-tab:hover,
+.desktop-app .t-tab[aria-selected="true"] {
+  color: var(--tabs-text-active);
+}
+.t-tabs-pill {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  height: 34px;
+  width: 0;
+  border-radius: 7px;
+  background: var(--tabs-pill-bg);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  transform: translateX(0);
+  transition:
+    transform var(--tabs-dur) var(--tabs-ease),
+    width var(--tabs-dur) var(--tabs-ease);
+  will-change: transform, width;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Quiet status dot (no loud pills or colored icon squares) */
+.swift-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--app-muted);
+  white-space: nowrap;
+}
+.swift-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.swift-status[data-tone="ok"] { color: #8be0a4; }
+.swift-status[data-tone="warn"] { color: #f2be76; }
+
+/* Inline key row inside SwiftUI group */
+.swift-key-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  max-width: 340px;
+}
+.swift-key-controls input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(0, 0, 0, 0.24) !important;
+  border: 1px solid rgba(255, 255, 255, 0.11) !important;
+  border-radius: 8px !important;
+  padding: 7px 10px !important;
+  font-size: 12.5px !important;
+}
+.desktop-app .swift-key-controls button:not([data-slot]) {
+  min-height: 33px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+}
+.desktop-app .swift-key-controls button.swift-primary:not([data-slot]) {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--app-ink);
+  font-weight: 550;
+}
+.swift-guide-wrap {
+  padding: 0 16px 12px;
+}
+.swift-guide-wrap .groq-guide {
+  margin-top: 4px;
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+}
+
+/* Apple-style Sound list rows */
+.sound-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 14px 8px 16px;
+  transition: background 140ms ease;
+}
+.sound-row:hover {
+  background: var(--swift-surface-hover);
+}
+.sound-row[data-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.desktop-app .sound-row-pick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 11px;
+  padding: 2px 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  text-align: left;
+}
+.sound-row-check {
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.sound-row-pick strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--app-ink);
+}
+.sound-row-pick small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--app-muted);
+  margin-top: 1px;
+}
+.sound-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.desktop-app .sound-cue-pill {
+  min-height: 27px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--app-muted);
+  font-size: 11px;
+  font-weight: 500;
+  gap: 5px;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.desktop-app .sound-cue-pill:hover {
+  color: var(--app-ink);
+  background: rgba(255, 255, 255, 0.10);
+}
+.desktop-app .sound-cue-pill[data-playing="true"] {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--app-ink);
+}
+.sound-list-muted {
+  opacity: 0.52;
+  transition: opacity 180ms ease;
+}
+
+/* Local model rows inside SwiftUI group */
+.swift-group .local-model {
+  position: relative;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 16px;
+}
+.swift-group .local-model:hover {
+  background: var(--swift-surface-hover);
+}
+.swift-group .local-model[data-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+/* Dictionary grouped list */
+.swift-group .rule-row {
+  position: relative;
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 11px 16px;
+}
+.swift-group .rule-row:hover {
+  background: var(--swift-surface-hover);
+}
+
+/* transitions.dev — Subtle route panel reveal & modal scale */
+@keyframes t-panel-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.t-panel-reveal {
+  animation: t-panel-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes t-modal-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to   { opacity: 1; transform: scale(1); }
+}
+.desktop-app-modal .transcript-modal {
+  background: color-mix(in srgb, var(--app-surface, #1e1824) 76%, transparent) !important;
+  backdrop-filter: blur(28px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 18px;
+  animation: t-modal-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t-tabs-pill, .desktop-app .t-tab, .t-panel-reveal, .desktop-app-modal .transcript-modal {
+    transition: none !important;
+    animation: none !important;
+  }
+}

@@ -132,7 +132,7 @@ pub fn prepare(binary: &Path, pcm: &Path, rate: u32, channels: u16) -> Result<()
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000 | 0x00004000);
+        command.creation_flags(0x08000000);
     }
     let mut child = command
         .args([

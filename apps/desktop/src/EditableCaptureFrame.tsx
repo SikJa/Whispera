@@ -88,6 +88,7 @@ export default function EditableCaptureFrame({context}:{context:CaptureContext})
   const props=(handle:SelectionHandle)=>({disabled:busy,onPointerDown:(e:PointerEvent<HTMLButtonElement>)=>start(e,handle),onPointerMove:move,onPointerUp:()=>void finish(),onPointerCancel:()=>void finish(true),onLostPointerCapture:()=>void finish(true)});
   return <div className="screen-indicator" aria-label="Área de captura editable">
     <CaptureFrame width={rect.width} height={rect.height} color={context.frame_color} image={context.kind==='image'} dragging={dragging} testId="recording-frame" className="editable-capture-frame" style={{left:rect.x,top:rect.y}}>
+      {dragging && <div className="screen-selection-badge" style={{ top: rect.y >= 34 ? -32 : 8, left: 8 }}>{Math.round(rect.width)} × {Math.round(rect.height)}</div>}
       <button className="capture-frame-move" aria-label="Mover área de captura" title="Arrastrá para mover el área" {...props('move')}/>
       {handles.map(handle=><button key={handle} className={`capture-frame-handle capture-frame-handle-${handle}`} aria-label={`Cambiar tamaño ${handle}`} title="Arrastrá para cambiar el tamaño" {...props(handle)}/>)}
     </CaptureFrame>

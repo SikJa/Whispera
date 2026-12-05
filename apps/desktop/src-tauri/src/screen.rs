@@ -1308,6 +1308,24 @@ pub async fn screen_cancel(app: tauri::AppHandle) -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())?
 }
+#[tauri::command]
+pub async fn screen_restart(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let screen = app.state::<Screen>();
+        let _gate = screen.gate.lock().map_err(|_| "Video ocupado")?;
+        if let Some(active) = screen.active.lock().map_err(|_| "Video ocupado")?.take() {
+            let _ = active.stop.send(CaptureControl::Cancel);
+            active
+                .thread
+                .join()
+                .map_err(|_| "El motor de video se cerro")?;
+        }
+        hide_selectors(&app, &screen);
+        select_locked(&app, &screen, "video")
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 #[derive(Debug, PartialEq)]
 enum ToggleAction {
     Select,
@@ -1585,8 +1603,6 @@ impl AudioTrack {
 // One capture part: copy the video stream and mix the raw PCM tracks into AAC.
 fn mux_command(binary: &Path, video: &Path, tracks: &[(PathBuf, u32, u16)], output: &Path, log: &Path) -> Result<Command, String> {
     let mut mux = command(binary);
-    #[cfg(windows)]
-    mux.creation_flags(0x08000000 | 0x00004000);
     mux.args(["-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(video);
     for (path, rate, channels) in tracks {
         mux.args(["-f", "s16le", "-ar", &rate.to_string(), "-ac", &channels.to_string(), "-i"]).arg(path);

@@ -1,8 +1,62 @@
 html[data-screen-select="true"], html[data-screen-select="true"] body, html[data-screen-select="true"] #root { background: transparent !important; margin: 0; width: 100%; height: 100%; min-width:0; overflow: hidden; }
 .screen-selection { position: fixed; inset: 0; cursor: crosshair; touch-action: none; user-select: none; background: transparent; }
 .screen-selection[data-has-selection="true"] { background: transparent; }
-.screen-selection-help { position: absolute; top: 24px; left: 50%; transform: translateX(-50%); padding: 12px 18px; border-radius: 12px; background: #18181b; color: white; z-index: 2; font-size: 14px; white-space: nowrap; }
-.screen-selection-help button { margin-left: 16px; padding: 5px 9px; color: white; border: 1px solid #666; border-radius: 6px; background: transparent; cursor: pointer; }
+.screen-selection-help {
+  position: absolute;
+  bottom: 28px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: rgba(22, 22, 26, 0.76);
+  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 14px 36px rgba(0, 0, 0, 0.42);
+  color: rgba(245, 245, 247, 0.94);
+  z-index: 4;
+  font-family: 'Instrument Sans Variable', 'Segoe UI', sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+.screen-selection-help[data-dragging="true"] {
+  opacity: 0.72;
+}
+.screen-selection-help kbd {
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font: 600 11px/1.3 'Instrument Sans Variable', 'Segoe UI', sans-serif;
+  color: rgba(245, 245, 247, 0.92);
+}
+.screen-selection-hint {
+  font-style: normal;
+  font-size: 12px;
+  color: rgba(235, 235, 245, 0.62);
+}
+.screen-selection-badge {
+  position: absolute;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(10, 132, 255, 0.94);
+  color: #ffffff;
+  font-family: 'Instrument Sans Variable', 'Segoe UI', sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
 /* A faint light hairline keeps the selection readable over very dark screens. */
 .screen-selection-rect[data-dragging="true"] { box-shadow:0 0 0 1px #ffffff5c,0 0 0 100vmax #0004; }
 .screen-selection-rect span { position: absolute; bottom: 5px; left: 5px; background: #18181b; color: white; border-radius: 5px; padding: 4px 8px; font-size: 12px; }
@@ -32,14 +86,18 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
 .screen-folder-caption span { display: flex; align-items: center; gap: 5px; font-size: 11px; }
 .screen-folder-caption i { width: 6px; height: 6px; border-radius: 50%; background: #ff5f62; }
 .screen-folder-caption output { display: block; margin-top: 5px; font-size: 25px; font-variant-numeric: tabular-nums; }
-.screen-selection-help { border:1px solid #ffffff20; box-shadow:0 8px 32px #0003; }
-.screen-selection-help kbd { margin-left:14px; font:11px 'Segoe UI',sans-serif; color:#aaa; }
+/* Selection help styles defined at top of file. */
 /* The frozen desktop below already dims around the image capture; a second dim here would flash. */
 .screen-ink { position:fixed; inset:0; background:transparent; touch-action:none; user-select:none; cursor:crosshair; }
 .screen-ink[data-tool="pointer"] { cursor:default; }
 .screen-ink[data-tool="text"] { cursor:text; }
 .screen-ink canvas { display:block; width:100%; height:100%; }
-.screen-text-entry { position:absolute; z-index:1; width:min(320px,100%); min-width:80px; padding:2px 4px; border:1px dashed #fff9; outline:1px solid #1119; border-radius:3px; background:#111b; font-weight:600; font-family:'Segoe UI',sans-serif; box-sizing:border-box; }
+.screen-text-wrap { position:absolute; z-index:4; display:flex; flex-direction:column; gap:5px; }
+.screen-text-fonts { display:inline-flex; align-items:center; gap:2px; padding:3px; width:max-content; border-radius:10px; background:rgba(20,20,26,0.78); backdrop-filter:blur(22px) saturate(180%); border:1px solid rgba(255,255,255,0.16); box-shadow:0 8px 24px rgba(0,0,0,0.45); }
+.screen-text-fonts button { padding:3px 8px; border:0; border-radius:7px; background:transparent; color:rgba(240,240,248,0.74); font-size:11.5px; cursor:pointer; transition:background-color 120ms ease,color 120ms ease; }
+.screen-text-fonts button:hover { background:rgba(255,255,255,0.12); color:#fff; }
+.screen-text-fonts button[aria-pressed="true"] { background:rgba(255,255,255,0.22); color:#fff; }
+.screen-text-entry { width:min(320px,100%); min-width:120px; padding:4px 8px; border:1.5px solid #0a84ff; outline:none; border-radius:8px; background:rgba(16,16,22,0.72); backdrop-filter:blur(16px); font-weight:600; font-family:'Segoe UI',sans-serif; box-sizing:border-box; box-shadow:0 6px 20px rgba(0,0,0,0.35); }
 /* The fixed capture controls share the recorder's rounded glass buttons. */
 .capture-toolbar,.capture-hud-controls,.capture-image-actions { color:#eeede9; border:1px solid #ffffff30; background:linear-gradient(145deg,#252525f5,#121212f5); border-radius:18px; box-shadow:inset 0 1px #ffffff1c,0 3px 10px #0003; box-sizing:border-box; font-family:'Instrument Sans Variable','Segoe UI',sans-serif; }
 .capture-toolbar { display:flex; flex-direction:column; align-items:center; gap:5px; width:calc(100% - 8px); max-height:calc(100% - 8px); margin:4px; padding:6px; user-select:none; overflow-y:auto; scrollbar-width:thin; scrollbar-color:#777 transparent; }
@@ -135,30 +193,135 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
 .capture-hud-esc kbd { padding:1px 6px; border-radius:5px; background:#ffffff1f; font:inherit; font-size:11px; }
 @keyframes capture-hud-esc-in { from { opacity:0; transform:translateX(-4px); } }
 @media(prefers-reduced-motion:reduce){ .capture-hud-esc { animation:none; } }
-/* Monitor picker: the screens drawn in their real arrangement. */
-.monitor-picker {pointer-events:none;position:absolute;top:84px;left:50%;transform:translateX(-50%);z-index:2;display:flex;flex-direction:column;align-items:center;gap:16px;padding:20px 22px 16px;max-width:calc(100% - 32px);color:#eeede9;border:1px solid #ffffff26;border-radius:22px;background:linear-gradient(160deg,#26242af7,#131215f7);box-shadow:inset 0 1px #ffffff1a,0 24px 60px #0009;font-family:"Instrument Sans Variable","Segoe UI",sans-serif;animation:monitor-in .26s cubic-bezier(.22,1,.36,1);}
-@keyframes monitor-in {from{opacity:0;transform:translate(-50%,-8px) scale(.98);}}
-.monitor-picker-head {display:flex;align-items:center;gap:12px;align-self:stretch;}
-.monitor-picker-icon {display:grid;place-items:center;width:38px;height:38px;flex-shrink:0;border-radius:12px;color:#d9c8ff;background:#a17bf024;}
-.monitor-picker-head strong {display:block;font-size:16px;font-weight:650;letter-spacing:-.01em;}
-.monitor-picker-head small {display:block;margin-top:2px;font-size:12px;color:#b5b0bd;}
-.monitor-map {position:relative;flex-shrink:0;}
-.monitor-tile {position:absolute;display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;gap:1px;padding:10px 12px;overflow:hidden;color:inherit;font:inherit;text-align:left;cursor:pointer;border:1.5px solid #ffffff24;border-radius:12px;background:linear-gradient(160deg,#ffffff12,#ffffff05);transition:border-color .15s,background .15s,transform .15s;}
-.monitor-tile:hover,.monitor-tile:focus-visible {outline:none;border-color:#b896ff;background:linear-gradient(160deg,#a17bf03a,#a17bf014);}
-.monitor-tile:active {transform:scale(.98);}
-.monitor-tile[data-current="true"] {border-color:#ffffff55;}
-.monitor-number {position:absolute;top:8px;left:10px;display:grid;place-items:center;min-width:22px;height:22px;padding:0 6px;border-radius:7px;font-size:12px;font-weight:700;background:#0008;}
-.monitor-tile[data-roomy="false"] {justify-content:center;align-items:center;}
-.monitor-tile[data-roomy="false"] .monitor-number {position:static;}
-.monitor-name {font-size:13.5px;font-weight:650;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.monitor-tile small {font-size:11px;color:#c3bdcc;}
-.monitor-here {position:absolute;top:8px;right:9px;padding:3px 8px;border-radius:999px;font-size:10.5px;font-style:normal;font-weight:650;color:#1a1520;background:#d9c8ff;}
-.monitor-picker-keys {display:flex;align-items:center;gap:6px;margin:0;font-size:11.5px;color:#a9a3b2;}
-.monitor-picker-keys span {margin-left:10px;}
-.monitor-picker-keys kbd {padding:2px 6px;border-radius:5px;font:600 10.5px/1.3 inherit;color:#ddd6e8;background:#ffffff14;box-shadow:inset 0 -1px #0006;}
+/* Monitor picker: ultra-minimal centered Liquid Glass */
+.monitor-picker {
+  pointer-events: none;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  color: #f5f5f7;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 16px;
+  background: rgba(20, 20, 26, 0.46);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 18px 48px rgba(0, 0, 0, 0.48);
+  font-family: "Instrument Sans Variable", "Segoe UI", sans-serif;
+  animation: monitor-in .2s cubic-bezier(.22, 1, .36, 1);
+}
+@keyframes monitor-in {
+  from { opacity: 0; transform: translate(-50%, calc(-50% + 6px)) scale(.96); }
+}
+.monitor-map { position: relative; flex-shrink: 0; }
+.monitor-tile {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 6px;
+  overflow: hidden;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.07);
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
+}
+.monitor-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(235, 235, 245, 0.72);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.monitor-tile:hover,
+.monitor-tile:focus-visible {
+  outline: none;
+  border-color: #0a84ff;
+  background: rgba(10, 132, 255, 0.22);
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.18);
+}
+.monitor-tile:active { transform: scale(.97); }
+.monitor-tile[data-current="true"] { border-color: rgba(255, 255, 255, 0.38); }
+.monitor-number {
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: rgba(245, 245, 247, 0.92);
+}
+.monitor-current-dot {
+  position: absolute;
+  bottom: 6px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #0a84ff;
+  box-shadow: 0 0 6px rgba(10, 132, 255, 0.85);
+}
 @media (prefers-reduced-motion:reduce) {.monitor-picker{animation:none;}}
 /* The card never blocks dragging an area; only the screen tiles take clicks. */
 .monitor-tile {pointer-events:auto;}
+
+/* Fast 3-2-1 countdown (1.5s total) inspired by Syka Recorder */
+.screen-countdown-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+}
+.screen-countdown-card {
+  width: 116px;
+  height: 116px;
+  border-radius: 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  background: rgba(20, 20, 26, 0.52);
+  backdrop-filter: blur(30px) saturate(185%);
+  -webkit-backdrop-filter: blur(30px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 24px 60px rgba(0, 0, 0, 0.52);
+  font-family: "Instrument Sans Variable", "Segoe UI", sans-serif;
+  color: #ffffff;
+}
+.screen-countdown-num {
+  font-size: 56px;
+  font-weight: 650;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.04em;
+  animation: countdown-pop 460ms cubic-bezier(.22, 1, .36, 1);
+}
+.screen-countdown-card small {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: rgba(235, 235, 245, 0.48);
+  letter-spacing: 0.04em;
+}
+@keyframes countdown-pop {
+  0% { opacity: 0; transform: scale(1.32); filter: blur(4px); }
+  25% { opacity: 1; transform: scale(1); filter: blur(0); }
+  85% { opacity: 1; transform: scale(0.97); }
+  100% { opacity: 0.82; transform: scale(0.94); }
+}
+@media (prefers-reduced-motion: reduce) { .screen-countdown-num { animation: none; } }
 /* "Press Esc again", centered over the recorded area (ink layer, never recorded). */
 .screen-esc-notice { position:fixed; left:50%; top:50%; z-index:50; transform:translate(-50%,-50%); display:flex; align-items:center; gap:12px; padding:12px 20px 12px 16px; border-radius:14px; pointer-events:none; white-space:nowrap; font:500 16px/24px 'Instrument Sans Variable','Segoe UI',sans-serif; color:#f2f2f4; background:#1b1b1df2; border:1px solid #ffffff14; box-shadow:inset 0 1px 0 #ffffff0f,0 16px 40px -12px #000c; animation:screen-esc-in 180ms cubic-bezier(.22,1,.36,1); }
 .screen-esc-notice i { width:10px; height:10px; border-radius:50%; background:#e5484d; flex-shrink:0; }
@@ -170,5 +333,5 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
 /* Shrinking the frame: the image window dims what falls outside it until release. */
 .screen-ink-dim { position:fixed; z-index:4; pointer-events:none; box-shadow:0 0 0 100vmax #0004; }
 /* Always draw the selection edge in its own window so it never depends on the frozen dim arriving. */
-.screen-selection-rect,.editable-capture-frame,.screen-recording-frame { box-shadow:0 0 0 1px #fffc,0 0 0 2px #0006 !important; }
-.screen-selection-rect[data-dragging="true"] { box-shadow:0 0 0 1px #fffc,0 0 0 2px #0006,0 0 0 100vmax #0004 !important; }
+.screen-selection-rect,.editable-capture-frame,.screen-recording-frame { box-shadow:0 0 0 2px #0a84ff,0 0 0 3px #0005 !important; }
+.screen-selection-rect[data-dragging="true"] { background:rgba(10,132,255,0.12); box-shadow:0 0 0 2px #0a84ff,0 0 0 100vmax rgba(0,0,0,0.38) !important; }

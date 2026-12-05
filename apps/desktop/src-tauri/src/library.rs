@@ -947,10 +947,9 @@ pub(crate) fn hide(app: &tauri::AppHandle) -> Result<(), String> {
     app.state::<Library>().open_requested.store(false, std::sync::atomic::Ordering::SeqCst);
     if let Some(window) = app.get_webview_window("library") {
         // A transparent webview must stop intercepting clicks before hiding.
+        let _ = window.emit("library-close", ());
         let input = window.set_ignore_cursor_events(true);
         let hidden = window.hide();
-        crate::set_webview_visible(&window, false);
-        let _ = window.emit("library-close", ());
         input.and(hidden).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -966,7 +965,6 @@ fn toggle(app: tauri::AppHandle) -> Result<(), String> {
             .lock()
             .map_err(|_| "Destino ocupado")? = paste::capture();
         app.state::<Library>().open_requested.store(true, std::sync::atomic::Ordering::SeqCst);
-        crate::set_webview_visible(&w, true);
         let _ = w.emit("library-open", ());
         // If the panel page is stuck (suspended renderer, lost event), reload it;
         // a fresh page opens itself once hydrated while the request is pending.
@@ -1032,7 +1030,6 @@ pub fn library_window(app: tauri::AppHandle, window: tauri::WebviewWindow, opera
             if !app.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("El panel ya se cerro".into());
             }
-            crate::set_webview_visible(&window, true);
             window.show().map_err(|e| e.to_string())?;
             window.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
             if !app.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1047,7 +1044,6 @@ pub fn library_window(app: tauri::AppHandle, window: tauri::WebviewWindow, opera
             app.state::<Library>().open_requested.store(false, std::sync::atomic::Ordering::SeqCst);
             let input = window.set_ignore_cursor_events(true);
             let hidden = window.hide();
-            crate::set_webview_visible(&window, false);
             input.and(hidden)
         },
         "focus" => window.set_focus(),
@@ -1139,7 +1135,9 @@ fn watch_edge(app: tauri::AppHandle) {
             let near = edge.near(point.x, point.y);
             // One more report after leaving lets the page cancel its pending open.
             if near || was_near {
-                if near { crate::set_webview_visible(&window, true); }
+                if near {
+                    app.state::<Library>().open_requested.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 let mut value = json!({"x":(point.x-edge.x) as f64/edge.scale,"y":(point.y-edge.y) as f64/edge.scale,
                     "displayWidth":edge.width as f64/edge.scale,"displayHeight":edge.height as f64/edge.scale,"stickPosition":edge.stick});
                 pointer_buttons(&mut value);

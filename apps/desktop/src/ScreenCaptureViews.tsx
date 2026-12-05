@@ -69,11 +69,36 @@ export function ScreenSelection({kind='video',frameColor='#ffffff',snapshot,onPr
   const [end, setEnd] = useState<Point>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const countdownTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [monitors,setMonitors]=useState<MonitorInfo[]>([]);
   // Selector windows are labelled screen-select-N: N is the monitor under this overlay.
   const [current,setCurrent]=useState<number|null>(null);
   useEffect(()=>{if(!("__TAURI_INTERNALS__" in window))return;void import('@tauri-apps/api/window').then(({getCurrentWindow})=>{const match=/-select-(\d+)$/.exec(getCurrentWindow().label);setCurrent(match?Number(match[1]):null);}).catch(()=>{});},[]);
-  const pickMonitor=(index:number)=>{if(busy)return;setBusy(true);void invoke('screen_start_monitor',{index}).catch(e=>{setError(String(e));setBusy(false);});};
+  useEffect(()=>()=>{clearTimeout(countdownTimer.current);},[]);
+  const runCountdown = (onDone: () => Promise<void>) => {
+    setBusy(true);
+    clearTimeout(countdownTimer.current);
+    setCountdown(3);
+    let step = 3;
+    const tick = () => {
+      step -= 1;
+      if (step > 0) {
+        setCountdown(step);
+        countdownTimer.current = setTimeout(tick, 500);
+      } else {
+        setCountdown(null);
+        void onDone();
+      }
+    };
+    countdownTimer.current = setTimeout(tick, 500);
+  };
+  const pickMonitor=(index:number)=>{
+    if(busy)return;
+    runCountdown(async()=>{
+      try{await invoke('screen_start_monitor',{index});}catch(e){setError(String(e));setBusy(false);}
+    });
+  };
   useEffect(()=>{let alive=true;if(kind==='video')void invoke<typeof monitors>('screen_monitors').then(value=>{if(alive&&Array.isArray(value))setMonitors(value);}).catch(e=>{if(alive)setError(String(e));});return()=>{alive=false;};},[kind]);
   const anchor = useRef<Point | undefined>(undefined);
   const tilePress = useRef<number | null>(null);
@@ -84,7 +109,11 @@ export function ScreenSelection({kind='video',frameColor='#ffffff',snapshot,onPr
     if(!anchor.current)return;
     anchor.current=undefined;setOrigin(undefined);setEnd(undefined);
   };
-  const cancel = () => invoke('screen_cancel_selection').catch(e => setError(String(e)));
+  const cancel = () => {
+    clearTimeout(countdownTimer.current);
+    setCountdown(null);
+    return invoke('screen_cancel_selection').catch(e => setError(String(e)));
+  };
   useEffect(() => {
     const listener = (e: KeyboardEvent) => {
       if (e.key === 'Escape') void cancel();
@@ -105,9 +134,18 @@ export function ScreenSelection({kind='video',frameColor='#ffffff',snapshot,onPr
     void import('@tauri-apps/api/window').then(({getCurrentWindow})=>emitTo(getCurrentWindow().label.replace('-select-','-freeze-'),'screen-frozen-dim',rect?{...rect,moving:!busy}:null)).catch(()=>{});
   },[frozenDim,rect?.x,rect?.y,rect?.width,rect?.height,busy]);
   const beginCapture=async(rect:Rect)=>{
-    if(busy)return;setBusy(true);onPreparing?.(rect);
-    await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
-    try{await invoke('screen_start',{rect});}catch(e){setError(String(e));setBusy(false);}
+    if(busy)return;
+    const startNow = async () => {
+      onPreparing?.(rect);
+      await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+      try{await invoke('screen_start',{rect});}catch(e){setError(String(e));setBusy(false);}
+    };
+    if (kind === 'video') {
+      runCountdown(startNow);
+    } else {
+      setBusy(true);
+      await startNow();
+    }
   };
   return <div className="screen-selection" style={snapshot?{backgroundImage:`url("${snapshot}")`,backgroundSize:'100% 100%'}:undefined} data-frozen={!!snapshot} data-has-selection={!!rect} onPointerDown={e => {
     const target=e.target as HTMLElement,tile=target.closest<HTMLElement>('.monitor-tile');
@@ -132,10 +170,28 @@ export function ScreenSelection({kind='video',frameColor='#ffffff',snapshot,onPr
     const rect = { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y), width: Math.abs(end.x - start.x), height: Math.abs(end.y - start.y) };
     if (rect.width < 16 || rect.height < 16) { setError('Seleccioná un área más grande.'); return; }
     await beginCapture(rect);
-  }} onPointerCancel={interruptSelection} onLostPointerCapture={interruptSelection}>
-    <div className="screen-selection-help" role="status">{busy ? 'Preparando…' : error || (kind==='image'?'Seleccioná el área para capturar.':'Seleccioná el área. Al soltar empieza a grabar.')} <kbd>{commandKey}+A: pantalla completa</kbd><kbd>Esc: salir</kbd></div>
-    {kind==='video'&&!(rect&&(rect.width>5||rect.height>5))&&<MonitorPicker monitors={monitors} current={current} busy={busy} onPick={pickMonitor}/>}
-    {rect && <CaptureFrame className="screen-selection-rect" image={kind==='image'} dragging={!frozenDim} width={rect.width} height={rect.height} color={frameColor} style={{left:rect.x,top:rect.y}}/>}
+  }} onPointerCancel={interruptSelection} onLostPointerCapture={interruptSelection} onContextMenu={e => { e.preventDefault(); void cancel(); }}>
+    {countdown !== null && (
+      <div className="screen-countdown-backdrop" onClick={() => void cancel()}>
+        <div className="screen-countdown-card" aria-live="assertive">
+          <span key={countdown} className="screen-countdown-num">{countdown}</span>
+          <small>Esc</small>
+        </div>
+      </div>
+    )}
+    {countdown === null && kind==='video'&&!(rect&&(rect.width>5||rect.height>5))&&<MonitorPicker monitors={monitors} current={current} busy={busy} onPick={pickMonitor}/>}
+    {rect && <CaptureFrame className="screen-selection-rect" image={kind==='image'} dragging={!frozenDim} width={rect.width} height={rect.height} color={frameColor} style={{left:rect.x,top:rect.y}}>
+      {rect.width >= 8 && rect.height >= 8 && (
+        <div className="screen-selection-badge" style={{ top: rect.y >= 34 ? -32 : 8, left: 8 }}>
+          {kind === 'image' ? 'Captura' : 'Área'} · {Math.round(rect.width)} × {Math.round(rect.height)}
+        </div>
+      )}
+    </CaptureFrame>}
+    {countdown === null && <div className="screen-selection-help" data-dragging={!!(rect && (rect.width > 5 || rect.height > 5))} role="status">
+      <span>{busy ? 'Preparando…' : error || (kind==='image'?'Arrastrá para capturar':'Arrastrá para área')}</span>
+      <kbd>{commandKey}+A</kbd>
+      <kbd>Esc</kbd>
+    </div>}
   </div>;
 }
 

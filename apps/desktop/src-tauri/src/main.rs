@@ -404,6 +404,52 @@ pub(crate) fn boost_current_thread() {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     }
 }
+/// Applies native Windows 11 Acrylic translucency and rounded corners to the
+/// frameless Settings window so the dark theme sits over a soft frosted glass backdrop.
+fn apply_settings_backdrop(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        let clone = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let Ok(raw) = clone.hwnd() else { return; };
+            unsafe {
+                use windows::Win32::{
+                    Foundation::HWND,
+                    Graphics::Dwm::{
+                        DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
+                        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+                    },
+                };
+                let hwnd = HWND(raw.0);
+                let dark = 1u32;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    (&dark as *const u32).cast(),
+                    4,
+                );
+                // 3 = DWMSBT_TRANSIENTWINDOW (Acrylic translucent blur)
+                let acrylic = 3u32;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&acrylic as *const u32).cast(),
+                    4,
+                );
+                // 2 = DWMWCP_ROUND
+                let round = 2u32;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&round as *const u32).cast(),
+                    4,
+                );
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
 /// Tells WebView2 itself whether the window is visible so `document.hidden`
 /// becomes reliable and Chromium stops compositing and animations while hidden.
 pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) {
@@ -421,10 +467,7 @@ fn open_settings(app: tauri::AppHandle) -> Result<(), String> {
     let w = app
         .get_webview_window("main")
         .ok_or("Configuracion no disponible")?;
-    if let Some(library) = app.get_webview_window("library") {
-        let _ = library.hide();
-        set_webview_visible(&library, false);
-    }
+    let _ = library::hide(&app);
     set_webview_visible(&w, true);
     w.unminimize().map_err(|e| e.to_string())?;
     w.show().map_err(|e| e.to_string())?;
@@ -586,6 +629,7 @@ fn main() {
             // Windows can otherwise keep the previous icon when the app is upgraded in place.
             if let Some(window) = app.get_webview_window("main") {
                 window.set_icon(tauri::image::Image::from_bytes(include_bytes!("../icons/cristal/64x64.png"))?)?;
+                apply_settings_backdrop(&window);
             }
             paste_focus::start();
             let dir = app.path().app_data_dir()?;
@@ -769,6 +813,7 @@ fn main() {
             screen::screen_audio_devices,
             screen::screen_pause,
             screen::screen_cancel,
+            screen::screen_restart,
             screen_editor::screen_overlay_layout,
             screen_editor::screen_overlay_customize,
             screen_editor::screen_tools_panel,

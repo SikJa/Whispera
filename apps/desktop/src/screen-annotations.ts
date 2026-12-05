@@ -1,8 +1,17 @@
 export type Shape = 'rectangle' | 'ellipse' | 'triangle' | 'diamond' | 'hexagon' | 'star';
+export type FontId = 'sans' | 'serif' | 'mono' | 'hand' | 'display';
+export const TEXT_FONTS: readonly { id: FontId; label: string; family: string; weight: number }[] = [
+  { id: 'sans', label: 'Sans', family: '"Instrument Sans Variable", "Segoe UI", sans-serif', weight: 600 },
+  { id: 'serif', label: 'Serif', family: 'Georgia, "Times New Roman", serif', weight: 600 },
+  { id: 'mono', label: 'Mono', family: '"Cascadia Code", Consolas, monospace', weight: 600 },
+  { id: 'hand', label: 'Mano', family: '"Segoe Print", "Bradley Hand", cursive', weight: 600 },
+  { id: 'display', label: 'Bold', family: 'Impact, "Arial Black", sans-serif', weight: 700 },
+];
+export const fontSpec = (id?: FontId) => TEXT_FONTS.find(f => f.id === id) ?? TEXT_FONTS[0];
 export type Tool = 'pointer' | 'pen' | 'line' | 'arrow' | Shape | 'highlight' | 'text' | 'blur';
 export const isShape = (tool: Tool): tool is Shape => ['rectangle','ellipse','triangle','diamond','hexagon','star'].includes(tool);
 export type Point = { x: number; y: number };
-export type Mark = { id: string; tool: Tool; color: string; width: number; points: Point[]; text?: string; bitmap?: HTMLCanvasElement };
+export type Mark = { id: string; tool: Tool; color: string; width: number; font?: FontId; points: Point[]; text?: string; bitmap?: HTMLCanvasElement };
 export type History = { past: Mark[][]; present: Mark[]; future: Mark[][] };
 export const emptyHistory = (): History => ({ past: [], present: [], future: [] });
 export function commit(history: History, marks: Mark[]): History {
@@ -48,7 +57,8 @@ export function paint(ctx: CanvasRenderingContext2D, mark: Mark) {
   ctx.save(); ctx.strokeStyle = mark.color; ctx.fillStyle = mark.color;
   ctx.lineWidth = mark.width; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   if (mark.tool === 'text') {
-    ctx.font = `600 ${14 + mark.width * 3}px "Segoe UI", sans-serif`; ctx.textBaseline = 'top';
+    const spec = fontSpec(mark.font);
+    ctx.font = `${spec.weight} ${14 + mark.width * 3}px ${spec.family}`; ctx.textBaseline = 'top';
     ctx.fillText(mark.text ?? '', first.x, first.y);
   } else if (isShape(mark.tool) || mark.tool === 'blur') {
     const b = bounds(mark);

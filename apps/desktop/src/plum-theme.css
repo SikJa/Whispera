@@ -1,10 +1,11 @@
-html[data-settings-shell=true]{background:var(--app-background,#211922);color:var(--app-ink,#f8edf4);--muted:var(--app-muted,#b4a0b2);--primary:var(--app-accent,#f4b59c);--primary-foreground:var(--app-background,#211922);--ring:var(--app-accent,#f4b59c);--background:var(--app-background,#211922);--foreground:var(--app-ink,#f8edf4);--border:#ffffff18}
-html[data-settings-shell=true] body,.desktop-app{background:var(--app-background,#211922);color:var(--app-ink,#f8edf4)}
-.desktop-app .settings-sidebar{background:var(--app-surface,#2b2030);border-color:#ffffff12}
-.desktop-app .desktop-content,.desktop-app .desktop-main,.desktop-app .settings-shell,.desktop-app .settings-page{background:var(--app-background,#211922)}
+html[data-settings-shell=true]{background:transparent;color:var(--app-ink,#f8edf4);--muted:var(--app-muted,#b4a0b2);--primary:var(--app-accent,#f4b59c);--primary-foreground:var(--app-background,#211922);--ring:var(--app-accent,#f4b59c);--background:var(--app-background,#211922);--foreground:var(--app-ink,#f8edf4);--border:#ffffff1a}
+html[data-settings-shell=true] body{background:transparent;color:var(--app-ink,#f8edf4)}
+.desktop-app{background:transparent;color:var(--app-ink,#f8edf4)}
+.desktop-app .settings-sidebar{background:color-mix(in srgb,var(--app-surface,#1e1824) 30%,transparent);border-color:#ffffff18;backdrop-filter:blur(24px)}
+.desktop-app .desktop-content,.desktop-app .desktop-main,.desktop-app .settings-shell,.desktop-app .settings-page{background:transparent}
 .desktop-app .sidebar-link[aria-current=page],.desktop-app .sidebar-link[data-active=true]{background:var(--app-accent,#f4b59c);color:var(--app-background,#211922)}
 .desktop-app .sidebar-link:not([aria-current=page]),.desktop-app .desktop-brand small,.desktop-app .sidebar-group-title{color:var(--app-muted,#b4a0b2)}
-.desktop-app .form-row select,.desktop-app .form-row input:not([type=range]):not([type=color]),.desktop-app .recorder-link,.desktop-app .update-action-card,.desktop-app .appearance-card,.desktop-app .application-card{background:var(--app-card,#372939);color:var(--app-ink,#f8edf4);border-color:#ffffff18}
+.desktop-app .form-row select,.desktop-app .form-row input:not([type=range]):not([type=color]),.desktop-app .recorder-link,.desktop-app .update-action-card,.desktop-app .appearance-card,.desktop-app .application-card{background:color-mix(in srgb,var(--app-card,#372939) 62%,transparent);color:var(--app-ink,#f8edf4);border-color:#ffffff1c}
 .desktop-app button:focus-visible,.desktop-app a:focus-visible,.desktop-app input:focus-visible{outline-color:var(--app-accent,#f4b59c)}
 .desktop-app .muted-note,.desktop-app .form-row label>span,.desktop-app .form-row label>small{color:var(--app-muted,#b4a0b2)}
 .desktop-app .desktop-titlebar{background:var(--app-surface,#2b2030);color:var(--app-ink,#f8edf4);border-color:#ffffff12}
@@ -17,7 +18,8 @@ html[data-settings-shell=true] body,.desktop-app{background:var(--app-background
 .desktop-app .page-heading p,.desktop-app .desktop-content h3,.desktop-app .form-row label>span{color:var(--app-muted,#b4a0b2)}
 .desktop-app .form-row label{color:var(--app-ink,#f8edf4)}.desktop-app .brand-mark{background:var(--app-background,#211922)}
 
-.settings-window,.settings-window .window-chrome{background:var(--app-background,#211922);color:var(--app-ink,#f8edf4)}.settings-window .window-chrome-caption,.settings-window .window-chrome-controls button{color:var(--app-muted,#b4a0b2)}
+.settings-window{background:color-mix(in srgb,var(--app-background,#16131a) 36%,transparent);color:var(--app-ink,#f8edf4)}
+.settings-window .window-chrome{background:transparent;color:var(--app-ink,#f8edf4)}.settings-window .window-chrome-caption,.settings-window .window-chrome-controls button{color:var(--app-muted,#b4a0b2)}
 .desktop-app { --accent:var(--app-accent,#f4b59c); }
 .app-theme-picker { border:0; padding:0; margin:0 0 32px; min-width:0; }
 .app-theme-picker legend { font-size:14px; font-weight:550; padding:0; }
@@ -41,7 +43,8 @@ html[data-settings-shell=true] body,.desktop-app{background:var(--app-background
 .desktop-app .desktop-brand,.desktop-app .artwork-model-name,.desktop-app .artwork-arrow,.desktop-app .rule-row strong,.desktop-app .empty-state h2,.desktop-app .key-line label,.desktop-app .groq-guide summary,.desktop-app .guide-step strong {color:var(--app-ink);}
 .desktop-app .artwork-model-name small,.desktop-app .color-values,.desktop-app .tray-samples>span,.desktop-app .recorder-link>svg:last-child,.desktop-app .key-line label span,.desktop-app .provider-line p,.desktop-app .state-tag,.desktop-app .guide-step p,.desktop-app .list-toolbar,.desktop-app .table-head,.desktop-app .rule-row button:not([data-slot]),.desktop-app .empty-state,.desktop-app .empty-state p,.desktop-app .shortcut-display,.desktop-app .hint-paragraph,.desktop-app .history-row time,.desktop-app .diagnostic-line strong,.desktop-app .diagnostic-line svg {color:var(--app-muted);}
 .settings-window .desktop-app .settings-sidebar nav .nav-group-toggle {color:var(--app-muted);}
-.desktop-app .artwork-arrow,.desktop-app .groq-guide,.desktop-app .search-field,.desktop-app .shortcut-display kbd,.desktop-app .log-view,.desktop-app textarea {background:var(--app-card);color:var(--app-ink);border-color:var(--app-border);}
+.desktop-app .artwork-arrow,.desktop-app .groq-guide,.desktop-app .search-field,.desktop-app .shortcut-display kbd,.desktop-app .log-view,.desktop-app textarea {background:color-mix(in srgb,var(--app-card,#372939) 62%,transparent);color:var(--app-ink);border-color:#ffffff1c;}
 .desktop-app .text-link:not([data-slot]) {color:var(--app-accent);}
 .desktop-app input::placeholder,.desktop-app textarea::placeholder {color:var(--app-muted);}
-.desktop-app-modal .transcript-modal,.desktop-app-modal .transcript-modal textarea {background:var(--app-card);color:var(--app-ink);}
+.desktop-app-modal .transcript-modal{background:color-mix(in srgb,var(--app-surface,#2b2030) 88%,transparent);border:1px solid #ffffff20;backdrop-filter:blur(24px);color:var(--app-ink);box-shadow:0 28px 90px #00000080,inset 0 1px #ffffff14;}
+.desktop-app-modal .transcript-modal textarea {background:color-mix(in srgb,var(--app-background,#211922) 68%,transparent);border:1px solid #ffffff16;border-radius:12px;color:var(--app-ink);}

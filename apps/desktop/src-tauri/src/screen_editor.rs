@@ -86,7 +86,19 @@ pub fn hide_session(app: &tauri::AppHandle, secondary:bool) {
     for base in ["screen-ink","screen-tools","screen-hud"] {
         if let Some(w)=app.get_webview_window(&session::label(scope,base)) {
             let _=w.set_ignore_cursor_events(true);
+            let _=crate::floating_window::set_pixel_rects(&w, None, 0);
             let _=w.hide();let _=session::emit_window(&w,"screen-editor-reset",Option::<Context>::None);
+        }
+    }
+}
+/// Destroys idle capture editor WebView2 windows to release renderer RAM after capture inactivity.
+pub fn destroy_session(app: &tauri::AppHandle, secondary: bool) {
+    let scope = if secondary { "image-session" } else { "screen" };
+    for base in ["screen-tools", "screen-hud", "screen-ink"] {
+        if let Some(w) = app.get_webview_window(&session::label(scope, base)) {
+            if !w.is_visible().unwrap_or(true) {
+                let _ = w.destroy();
+            }
         }
     }
 }
@@ -145,13 +157,12 @@ fn window(
     }
     Ok(window)
 }
-fn prepare_windows(app: &tauri::AppHandle, scope: &str) -> Result<[tauri::WebviewWindow; 3], String> {
+fn prepare_windows(app: &tauri::AppHandle, scope: &str) -> Result<[tauri::WebviewWindow; 2], String> {
     let editor=session::editor(app,scope);
     let _gate=editor.windows.lock().map_err(|_|"Herramientas ocupadas")?;
     let ink=window(app,&session::label(scope,"screen-ink"),session::secondary(scope))?;
     let tools=window(app,&session::label(scope,"screen-tools"),true)?;
-    let hud=window(app,&session::label(scope,"screen-hud"),true)?;
-    Ok([ink,tools,hud])
+    Ok([ink,tools])
 }
 // Start only once the selector is visible. No extra sessions are created at
 // startup, and a fast selection shares this creation gate instead of racing it.
@@ -651,7 +662,7 @@ pub(crate) fn open_with_image(
     *editor.raw_image.lock().map_err(|_| "Editor ocupado")? = None;
     *editor.context.lock().map_err(|_| "Editor ocupado")? = Some(ctx.clone());
     *editor.feedback.lock().map_err(|_| "Editor ocupado")? = serde_json::json!({});
-    let [ink,tools,hud] = prepare_windows(app,source.label())?;
+    let [ink,tools] = prepare_windows(app,source.label())?;
     #[cfg(target_os = "macos")]
     crate::screen_capture::macos::window_action(&ink, if kind == "video" && !session::secondary(source.label()) { 4 } else { 5 }, None)?;
     screen::place_window(&ink, region)?;
@@ -661,12 +672,10 @@ pub(crate) fn open_with_image(
         .map_err(|e| e.to_string())?;
     if session::secondary(source.label()){screen::protect(&ink)?;} else {screen::hide_border(&ink);}
     screen::protect(&tools)?;
+    let _ = crate::floating_window::set_pixel_rects(&tools, None, 0);
     tools.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
     place_controls(&tools, &ctx, region, monitor, false)?;
-    screen::protect(&hud)?;
-    hud.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
-    place_controls(&hud, &ctx, region, monitor, false)?;
-    for w in [&ink, &tools, &hud] {
+    for w in [&ink, &tools] {
         session::emit_window(&w,"screen-editor-reset", &ctx)
             .map_err(|e| e.to_string())?;
     }
@@ -797,7 +806,13 @@ pub async fn screen_overlay_customize(app:tauri::AppHandle,window:tauri::Webview
         let dock=all.get_mut(tools);
         match action.as_str() {
             "get" => {},
-            "begin" => {dock.drag_origin=Some((previous.x,previous.y));},
+            "begin" => {
+                dock.drag_origin=Some((previous.x,previous.y));
+                if tools {
+                    editor.panel_open.store(false, Ordering::SeqCst);
+                    let _ = crate::floating_window::set_pixel_rects(&window, None, 0);
+                }
+            },
             "move"|"nudge" => {
                 let (dx,dy)=(x.ok_or("Movimiento incorrecto")?,y.ok_or("Movimiento incorrecto")?);
                 if !dx.is_finite()||!dy.is_finite()||dx.abs()>100_000.||dy.abs()>100_000. {return Err("Movimiento incorrecto".into());}
@@ -814,10 +829,20 @@ pub async fn screen_overlay_customize(app:tauri::AppHandle,window:tauri::Webview
                 if let Some(value)=zoom {if !value.is_finite()||!(0.75..=1.5).contains(&value){return Err("Escala incorrecta".into());} dock.zoom=value;}
                 if let Some(value)=compact {dock.compact=value;dock.size=None;}
                 if let Some(value)=horizontal {dock.horizontal=value;dock.size=None;}
+                if tools {
+                    editor.panel_open.store(false, Ordering::SeqCst);
+                    let _ = crate::floating_window::set_pixel_rects(&window, None, 0);
+                }
             },
             "end" => {dock.drag_origin=None;},
             "cancel" => {if let Some((x,y))=dock.drag_origin.take(){crate::capture_docks::pin(dock,Region{x,y,..previous},monitor);}},
-            "reset" => {dock.anchor=None;dock.drag_origin=None;},
+            "reset" => {
+                dock.anchor=None;dock.drag_origin=None;
+                if tools {
+                    editor.panel_open.store(false, Ordering::SeqCst);
+                    let _ = crate::floating_window::set_pixel_rects(&window, None, 0);
+                }
+            },
             _=>return Err("Control desconocido".into()),
         }
         let saved=dock.clone();
@@ -864,6 +889,7 @@ pub fn screen_tools_panel(app: tauri::AppHandle, window: tauri::WebviewWindow, i
     let rail=configured_dock(&app,&ctx,region,monitor,window.label(),compact)?;
     editor.panel_open.store(open,Ordering::SeqCst);
     if !open {
+        let _ = crate::floating_window::set_pixel_rects(&window, None, 0);
         place_controls(&window,&ctx,region,monitor,compact)?;
         return Ok(serde_json::json!({"railX":4,"railY":4,"menuX":0,"menuY":0}));
     }
@@ -912,6 +938,21 @@ pub fn screen_tools_panel(app: tauri::AppHandle, window: tauri::WebviewWindow, i
     let win_r = (dock_x + dock_w as i32).max(menu_x + width as i32) + pad;
     let win_b = (dock_y + dock_h as i32).max(menu_y + height as i32) + pad;
     screen::place_window(&window, Region { x: win_x, y: win_y, width: (win_r - win_x).max(1) as u32, height: (win_b - win_y).max(1) as u32, ..Default::default() })?;
+    // Clip hit-testing strictly to the dock + open popover so transparent dead space never blocks clicks.
+    let hit_pad = pixels(4., ctx.scale) as i32;
+    let dock_rect = (
+        (dock_x - win_x - hit_pad).max(0),
+        (dock_y - win_y - hit_pad).max(0),
+        dock_x - win_x + dock_w as i32 + hit_pad,
+        dock_y - win_y + dock_h as i32 + hit_pad,
+    );
+    let menu_rect = (
+        (menu_x - win_x - hit_pad).max(0),
+        (menu_y - win_y - hit_pad).max(0),
+        menu_x - win_x + width as i32 + hit_pad,
+        menu_y - win_y + height as i32 + hit_pad,
+    );
+    let _ = crate::floating_window::set_pixel_rects(&window, Some(&[dock_rect, menu_rect]), pixels(16., ctx.scale) as i32);
     Ok(serde_json::json!({
         "railX": (dock_x - win_x) as f64 / ctx.scale,
         "railY": (dock_y - win_y) as f64 / ctx.scale,

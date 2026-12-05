@@ -289,6 +289,7 @@ fn control_locked(
 }
 fn hide_recorder(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("recorder") {
+        let _ = window.set_ignore_cursor_events(true);
         let _ = window.hide();
         crate::set_webview_visible(&window, false);
     }

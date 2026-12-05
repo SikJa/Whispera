@@ -66,17 +66,12 @@ fn window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
         .build()
         .map_err(|e| e.to_string())?;
     crate::floating_window::apply(&window)?;
+    let _ = window.set_ignore_cursor_events(true);
     Ok(window)
 }
 
-/// Create the hidden menu after startup so the first right-click is instant.
-pub fn prewarm(app: &tauri::AppHandle) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        let _ = tauri::async_runtime::spawn_blocking(move || window(&app)).await;
-    });
-}
+/// Tray menu is created lazily on first click and destroyed after idle to save ~45 MB of WebView2 RAM.
+pub fn prewarm(_app: &tauri::AppHandle) {}
 
 pub fn show(app: &tauri::AppHandle, cursor: tauri::PhysicalPosition<f64>) -> Result<(), String> {
     let state = app.state::<TrayMenu>();
@@ -105,6 +100,7 @@ pub fn show(app: &tauri::AppHandle, cursor: tauri::PhysicalPosition<f64>) -> Res
     window.set_size(tauri::PhysicalSize::new(w as u32, h as u32)).map_err(|e| e.to_string())?;
     window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
     crate::set_webview_visible(&window, true);
+    let _ = window.set_ignore_cursor_events(false);
     let _ = window.emit("tray-menu-open", ());
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())
@@ -112,11 +108,32 @@ pub fn show(app: &tauri::AppHandle, cursor: tauri::PhysicalPosition<f64>) -> Res
 
 pub fn hide(app: &tauri::AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(LABEL) {
+        let now = Instant::now();
         if window.is_visible().unwrap_or(false) {
-            *app.state::<TrayMenu>().hidden_at.lock().map_err(|_| "Menú ocupado")? = Some(Instant::now());
+            *app.state::<TrayMenu>().hidden_at.lock().map_err(|_| "Menú ocupado")? = Some(now);
         }
+        let _ = window.set_ignore_cursor_events(true);
         window.hide().map_err(|e| e.to_string())?;
         crate::set_webview_visible(&window, false);
+        // Destroy the tray WebView2 after 30s idle to reclaim its renderer RAM.
+        let app_copy = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let should_drop = app_copy
+                .state::<TrayMenu>()
+                .hidden_at
+                .lock()
+                .ok()
+                .and_then(|t| *t)
+                .is_some_and(|t| t == now);
+            if should_drop {
+                if let Some(w) = app_copy.get_webview_window(LABEL) {
+                    if !w.is_visible().unwrap_or(true) {
+                        let _ = w.destroy();
+                    }
+                }
+            }
+        });
     }
     Ok(())
 }

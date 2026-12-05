@@ -467,6 +467,7 @@ function Toolbar({ context }: { context:Context }) {
   const toggleCompact=async()=>{
     try {
       clearTimeout(timer.current);++epoch.current;setPanel(undefined);setClosing(false);
+      await invoke('screen_tools_panel',{id:context.id,open:false,compact:!compact,anchor:0,panelHeight:100}).catch(()=>{});
       if(!compact&&context.kind==='video')await send({action:'tool',value:'pointer'});
       await dock.change({compact:!compact});
       setLayout({railX:4,railY:4,menuX:58,menuY:4});

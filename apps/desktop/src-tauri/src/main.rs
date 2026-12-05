@@ -311,6 +311,7 @@ async fn toggle_recorder(window: tauri::WebviewWindow, app: tauri::AppHandle) ->
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(recorder) = app.get_webview_window("recorder") {
             if recorder.is_visible().map_err(|e| e.to_string())? {
+                let _ = recorder.set_ignore_cursor_events(true);
                 recorder.hide().map_err(|e| e.to_string())?;
                 set_webview_visible(&recorder, false);
                 return Ok(());
@@ -326,6 +327,7 @@ fn prepare_recorder(app: tauri::AppHandle, visible: bool) -> Result<(), String> 
             set_webview_visible(&w, true);
             floating_window::show_passive(&w)?;
         } else {
+            let _ = w.set_ignore_cursor_events(true);
             floating_window::apply_passive(&w)?;
             set_webview_visible(&w, false);
         }
@@ -348,6 +350,8 @@ fn prepare_recorder(app: tauri::AppHandle, visible: bool) -> Result<(), String> 
     .visible(false)
     .build()
     .map_err(|e| e.to_string())?;
+    // Stay click-through until FloatingRecorder commits its exact hit region via recorder_region.
+    let _ = window.set_ignore_cursor_events(true);
     if visible {
         set_webview_visible(&window, true);
         floating_window::show_passive(&window)?;
@@ -450,13 +454,83 @@ fn apply_settings_backdrop(window: &tauri::WebviewWindow) {
     #[cfg(not(windows))]
     let _ = window;
 }
-/// Tells WebView2 itself whether the window is visible so `document.hidden`
-/// becomes reliable and Chromium stops compositing and animations while hidden.
-pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) {
+/// Switches WebView2 memory target between LOW and NORMAL, and optionally calls
+/// `TrySuspend` when hidden so idle Chromium renderers flush caches and trim RAM.
+pub(crate) fn set_webview_memory_low(window: &tauri::WebviewWindow, low: bool, suspend: bool) {
     #[cfg(windows)]
     {
         let _ = window.with_webview(move |webview| unsafe {
-            let _ = webview.controller().SetIsVisible(visible);
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, ICoreWebView2_3,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            use webview2_com::TrySuspendCompletedHandler;
+            use windows::core::Interface;
+            let Ok(core) = webview.controller().CoreWebView2() else { return; };
+            if !low {
+                if let Ok(v3) = core.cast::<ICoreWebView2_3>() {
+                    let _ = v3.Resume();
+                }
+            }
+            if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
+                let level = if low {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                };
+                let _ = v19.SetMemoryUsageTargetLevel(level);
+            }
+            if low && suspend {
+                if let Ok(v3) = core.cast::<ICoreWebView2_3>() {
+                    let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+                    let _ = v3.TrySuspend(&handler);
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (window, low, suspend);
+}
+/// Tells WebView2 itself whether the window is visible so `document.hidden`
+/// becomes reliable, Chromium stops compositing, and hidden windows trim RAM.
+pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) {
+    #[cfg(windows)]
+    {
+        let suspend = !visible && window.label() == "main";
+        let _ = window.with_webview(move |webview| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, ICoreWebView2_3,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            use webview2_com::TrySuspendCompletedHandler;
+            use windows::core::Interface;
+            let controller = webview.controller();
+            if visible {
+                if let Ok(core) = controller.CoreWebView2() {
+                    if let Ok(v3) = core.cast::<ICoreWebView2_3>() {
+                        let _ = v3.Resume();
+                    }
+                    if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
+                        let _ = v19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+                    }
+                }
+                let _ = controller.SetIsVisible(true);
+            } else {
+                let _ = controller.SetIsVisible(false);
+                if let Ok(core) = controller.CoreWebView2() {
+                    if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
+                        let _ = v19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+                    }
+                    if suspend {
+                        if let Ok(v3) = core.cast::<ICoreWebView2_3>() {
+                            let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+                            let _ = v3.TrySuspend(&handler);
+                        }
+                    }
+                }
+            }
         });
     }
     #[cfg(not(windows))]

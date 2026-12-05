@@ -950,6 +950,7 @@ pub(crate) fn hide(app: &tauri::AppHandle) -> Result<(), String> {
         let _ = window.emit("library-close", ());
         let input = window.set_ignore_cursor_events(true);
         let hidden = window.hide();
+        crate::set_webview_memory_low(&window, true, false);
         input.and(hidden).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -1030,6 +1031,7 @@ pub fn library_window(app: tauri::AppHandle, window: tauri::WebviewWindow, opera
             if !app.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("El panel ya se cerro".into());
             }
+            crate::set_webview_memory_low(&window, false, false);
             window.show().map_err(|e| e.to_string())?;
             window.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
             if !app.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1044,6 +1046,7 @@ pub fn library_window(app: tauri::AppHandle, window: tauri::WebviewWindow, opera
             app.state::<Library>().open_requested.store(false, std::sync::atomic::Ordering::SeqCst);
             let input = window.set_ignore_cursor_events(true);
             let hidden = window.hide();
+            crate::set_webview_memory_low(&window, true, false);
             input.and(hidden)
         },
         "focus" => window.set_focus(),
@@ -1097,9 +1100,9 @@ impl Edge {
         Some(Self { x: origin.x, y: origin.y, width: size.width as i32, height: size.height as i32,
             scale: window.scale_factor().ok()?, stick: config["stickPosition"].as_str().unwrap_or("left").to_owned() })
     }
-    /// Wider than any trigger zone or edge hint the shelf draws.
+    /// Trigger band along the configured monitor edge (narrow enough not to misfire on sidebars).
     fn near(&self, x: i32, y: i32) -> bool {
-        let band = (96. * self.scale) as i32;
+        let band = (28. * self.scale) as i32;
         let inside = x >= self.x - band && x <= self.x + self.width + band && y >= self.y - band && y <= self.y + self.height + band;
         inside && match self.stick.as_str() {
             "right" => x >= self.x + self.width - band,
@@ -1118,12 +1121,27 @@ fn watch_edge(app: tauri::AppHandle) {
         let mut edge: Option<Edge> = None;
         let mut read = std::time::Instant::now() - Duration::from_secs(60);
         let mut was_near = false;
+        let mut requested_at: Option<std::time::Instant> = None;
         loop {
             // When hover-to-open is off, wake only once a second instead of ten times.
             let delay = if edge.is_some() { 100 } else { 1000 };
             std::thread::sleep(Duration::from_millis(delay));
-            if app.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst) { was_near = false; continue; }
             let Some(window) = app.get_webview_window("library") else { continue; };
+            if app.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst) {
+                if window.is_visible().unwrap_or(false) {
+                    requested_at = None;
+                    was_near = false;
+                    continue;
+                }
+                // If hover grazed the edge and the panel did not open within 1.2s, clear the flag.
+                if requested_at.is_some_and(|at| at.elapsed() > Duration::from_millis(1200)) {
+                    app.state::<Library>().open_requested.store(false, std::sync::atomic::Ordering::SeqCst);
+                    requested_at = None;
+                } else {
+                    was_near = false;
+                    continue;
+                }
+            }
             // Settings and monitors rarely change; the pointer is all that is read each time.
             if read.elapsed() >= Duration::from_secs(2) {
                 edge = Edge::read(&app, &window);
@@ -1137,6 +1155,7 @@ fn watch_edge(app: tauri::AppHandle) {
             if near || was_near {
                 if near {
                     app.state::<Library>().open_requested.store(true, std::sync::atomic::Ordering::SeqCst);
+                    requested_at = Some(std::time::Instant::now());
                 }
                 let mut value = json!({"x":(point.x-edge.x) as f64/edge.scale,"y":(point.y-edge.y) as f64/edge.scale,
                     "displayWidth":edge.width as f64/edge.scale,"displayHeight":edge.height as f64/edge.scale,"stickPosition":edge.stick});

@@ -252,9 +252,36 @@ fn hide_selectors(app: &tauri::AppHandle, screen: &Screen) {
                         let _=window.hide();
                     }
                 });
-            } else {let _ = window.hide();}
+            } else {
+                let _ = set_frame_region(&window, None);
+                let _ = window.hide();
+            }
         }
     }
+    // Reclaim capture WebView2 renderer RAM after 45s idle; a new capture cancels via generation.
+    let app_idle = app.clone();
+    let secondary = screen.secondary;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(45)).await;
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let screen = session::screen(&app_idle, if secondary { "image-session" } else { "screen" });
+            let Ok(_gate) = screen.gate.try_lock() else { return; };
+            if screen.frozen_generation.load(Ordering::SeqCst) != generation || screen.busy() {
+                return;
+            }
+            crate::screen_editor::destroy_session(&app_idle, secondary);
+            for (label, window) in app_idle.webview_windows() {
+                if label.starts_with(if secondary { "image-select-" } else { "screen-select-" })
+                    || label.starts_with(if secondary { "image-freeze-" } else { "screen-freeze-" })
+                {
+                    if !window.is_visible().unwrap_or(true) {
+                        let _ = window.destroy();
+                    }
+                }
+            }
+        })
+        .await;
+    });
 }
 fn release_escape(app: &tauri::AppHandle, secondary: bool) {
     let other=session::screen(app,if secondary {"screen"}else{"image-session"});
@@ -670,18 +697,13 @@ fn selection_stage(screen: &Screen, name: &str) {
 }
 /// Prepare hidden selectors once, outside the first shortcut's critical path.
 pub fn warm_selectors(app: &tauri::AppHandle) -> Result<(), String> {
-    let screen = app.state::<Screen>();
-    let Ok(_gate) = screen.gate.try_lock() else { return Ok(()); };
-    if screen.busy() { return Ok(()); }
-    for (index, _) in app.available_monitors().map_err(|e| e.to_string())?.iter().enumerate() {
-        selector_window(app, &format!("{}select-{index}",if screen.secondary {"image-"}else{"screen-"}))?;
-        selector_window(app, &format!("screen-freeze-{index}"))?;
+    // Do not pre-create full-monitor capture WebView2 windows at startup (~240 MB idle RAM).
+    // Probe only the hardware video encoder so the first recording still starts without waiting.
+    if let Ok(binary) = ffmpeg(app) {
+        std::thread::spawn(move || {
+            let _ = crate::replay::hardware_encoder(&binary);
+        });
     }
-    // The editor ink, tools and HUD windows too: building them when a quick first
-    // selection is released was the slowest part of the first capture.
-    crate::screen_editor::warm(app,"screen-select-0");
-    // Probe the hardware video encoder now so the first recording does not wait for it.
-    if let Ok(binary)=ffmpeg(app) {std::thread::spawn(move||{let _=crate::replay::hardware_encoder(&binary);});}
     Ok(())
 }
 #[tauri::command]
@@ -1036,6 +1058,7 @@ pub async fn screen_start(
         let editor_started=Instant::now();
         for (label, other) in app.webview_windows() {
             if label.starts_with(if screen.secondary {"image-select-"} else {"screen-select-"}) && label != window.label() {
+                let _ = other.set_ignore_cursor_events(true);
                 let _ = other.hide();
             }
         }

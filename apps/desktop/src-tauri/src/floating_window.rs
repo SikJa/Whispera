@@ -88,6 +88,9 @@ pub async fn recorder_region(window: tauri::WebviewWindow, rects: Vec<HitRect>) 
                         return Err("No se pudo aplicar la region interactiva".into());
                     }
                 }
+                if clone.label() == "recorder" {
+                    let _ = clone.set_ignore_cursor_events(false);
+                }
                 Ok(())
                 })();
                 let _ = send.send(result);
@@ -105,6 +108,59 @@ pub fn recorder_size(window: tauri::WebviewWindow, scale: f64) -> Result<(), Str
     window
         .set_size(tauri::LogicalSize::new(520. * scale, 520. * scale))
         .map_err(|e| e.to_string())
+}
+
+/// Applies an exact physical-pixel hit region (union of rounded rectangles) or clears it (`None`).
+/// Used by `screen-tools` when expanded for a popover so transparent dead space never blocks clicks.
+pub(crate) fn set_pixel_rects(
+    window: &tauri::WebviewWindow,
+    rects: Option<&[(i32, i32, i32, i32)]>,
+    radius: i32,
+) -> Result<(), String> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, rects, radius);
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let clone = window.clone();
+        let owned = rects.map(|r| r.to_vec());
+        window
+            .run_on_main_thread(move || unsafe {
+                let Ok(raw) = clone.hwnd() else { return; };
+                let hwnd = HWND(raw.0);
+                let Some(rects) = owned else {
+                    let _ = SetWindowRgn(hwnd, None, false);
+                    return;
+                };
+                if rects.is_empty() {
+                    let _ = SetWindowRgn(hwnd, None, false);
+                    return;
+                }
+                let region = CreateRectRgn(0, 0, 0, 0);
+                if region.0.is_null() {
+                    return;
+                }
+                for (l, t, r, b) in rects {
+                    let part = CreateRoundRectRgn(l, t, r, b, radius, radius);
+                    if part.0.is_null() {
+                        let _ = DeleteObject(region.into());
+                        return;
+                    }
+                    let combined = CombineRgn(Some(region), Some(region), Some(part), RGN_OR);
+                    let _ = DeleteObject(part.into());
+                    if combined.0 == 0 {
+                        let _ = DeleteObject(region.into());
+                        return;
+                    }
+                }
+                if SetWindowRgn(hwnd, Some(region), true) == 0 {
+                    let _ = DeleteObject(region.into());
+                }
+            })
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]

@@ -5798,6 +5798,7 @@ dependencies = [
  "tokio",
  "transcribe-cpp",
  "uuid",
+ "webview2-com",
  "windows 0.61.3",
 ]
 

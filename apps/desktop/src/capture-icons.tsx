@@ -1,16 +1,38 @@
 import type { ReactNode } from 'react';
 
-export type IconSetId = 'sf-solid' | 'duotone' | 'craft-bold';
+export type IconSetId = 'sf-solid' | 'duotone' | 'craft-bold' | 'precision';
 export type CaptureIconName =
   | 'pointer' | 'pen' | 'line' | 'arrow' | 'rectangle' | 'highlight'
   | 'text' | 'blur' | 'undo' | 'pause' | 'play' | 'stop' | 'restart'
   | 'camera' | 'copy' | 'check' | 'close';
 
 export const ICON_SETS: readonly { id: IconSetId; name: string; desc: string }[] = [
-  { id: 'sf-solid', name: '1. Apple SF Soft', desc: 'Sólidos suaves y redondeados estilo macOS / visionOS' },
-  { id: 'duotone', name: '2. Studio Duotone', desc: 'Doble capa translúcida con trazo de precisión' },
-  { id: 'craft-bold', name: '3. Craft Bold', desc: 'Trazos gruesos expresivos estilo Freeform / Procreate' },
+  { id: 'sf-solid', name: '1. Apple SF Soft', desc: 'Sólidos suaves estilo macOS / visionOS' },
+  { id: 'duotone', name: '2. Studio Duotone', desc: 'Doble capa translúcida con trazo fino' },
+  { id: 'craft-bold', name: '3. Craft Bold', desc: 'Trazos gruesos estilo Freeform' },
+  { id: 'precision', name: '4. Precision Mono', desc: 'Geométricos nítidos estilo Linear / Figma' },
 ];
+
+/** Exact user-selected icon mix for Whispera capture & video dock. */
+export const WHISPERA_ICONS: Record<CaptureIconName, IconSetId> = {
+  pointer: 'sf-solid',
+  pen: 'duotone',
+  line: 'craft-bold',
+  arrow: 'craft-bold',
+  rectangle: 'craft-bold',
+  highlight: 'craft-bold',
+  text: 'sf-solid',
+  blur: 'sf-solid',
+  undo: 'craft-bold',
+  pause: 'duotone',
+  play: 'craft-bold',
+  stop: 'sf-solid',
+  restart: 'craft-bold',
+  camera: 'sf-solid',
+  copy: 'duotone',
+  check: 'craft-bold',
+  close: 'precision',
+};
 
 type Props = { set: IconSetId; name: CaptureIconName; size?: number };
 
@@ -42,7 +64,7 @@ export function CaptureIcon({ set, name, size = 16 }: Props): ReactNode {
       case 'play':
         return <svg {...common}><path d="M7.2 5.4c0-1.08 1.18-1.74 2.1-1.18l10.2 6.6c.84.54.84 1.82 0 2.36l-10.2 6.6c-.92.56-2.1-.1-2.1-1.18V5.4Z" fill="currentColor"/></svg>;
       case 'stop':
-        return <svg {...common}><rect x="5.5" y="5.5" width="13" height="13" rx="3.4" fill="currentColor"/></svg>;
+        return <svg {...common}><rect x="3.5" y="3.5" width="17" height="17" rx="4.2" fill="currentColor"/></svg>;
       case 'restart':
         return <svg {...common}><path d="M5.2 12a6.8 6.8 0 1 0 2-4.8" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round"/><path d="M4.2 4.5v4.3c0 .44.36.8.8.8h4.3a.6.6 0 0 0 .42-1.02L5.22 4.08a.6.6 0 0 0-1.02.42Z" fill="currentColor"/></svg>;
       case 'camera':
@@ -81,7 +103,7 @@ export function CaptureIcon({ set, name, size = 16 }: Props): ReactNode {
       case 'play':
         return <svg {...common}><path d="M7.5 5.8l11 6.2-11 6.2V5.8Z" fill="currentColor" fillOpacity="0.28" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/></svg>;
       case 'stop':
-        return <svg {...common}><rect x="6" y="6" width="12" height="12" rx="3" fill="currentColor"/></svg>;
+        return <svg {...common}><rect x="3.5" y="3.5" width="17" height="17" rx="4.2" fill="currentColor"/></svg>;
       case 'restart':
         return <svg {...common}><path d="M4.8 12a7.2 7.2 0 1 0 2.1-5.1" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"/><path d="M4.5 4.8v4.2h4.2" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"/></svg>;
       case 'camera':
@@ -92,6 +114,45 @@ export function CaptureIcon({ set, name, size = 16 }: Props): ReactNode {
         return <svg {...common}><circle cx="12" cy="12" r="9" fill="currentColor" fillOpacity="0.2"/><path d="M7.8 12.4l2.8 2.8 5.8-6" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></svg>;
       case 'close':
         return <svg {...common}><circle cx="12" cy="12" r="8.5" fill="currentColor" fillOpacity="0.12"/><path d="M8.5 8.5l7 7M15.5 8.5l-7 7" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"/></svg>;
+    }
+  }
+
+  if (set === 'precision') {
+    switch (name) {
+      case 'pointer':
+        return <svg {...common}><path d="M5.5 4.2l11.8 6.8-5.2 1.5-2.3 5.3-4.3-13.6Z" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round"/></svg>;
+      case 'pen':
+        return <svg {...common}><path d="M17.2 3.8l3 3L8.8 18.2 4.5 19.5l1.3-4.3L17.2 3.8Z" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round"/><path d="M14.6 6.4l3 3" stroke="currentColor" strokeWidth="1.65"/></svg>;
+      case 'line':
+        return <svg {...common}><path d="M5 19L19 5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round"/><rect x="3.8" y="17.2" width="3" height="3" rx="0.8" fill="currentColor"/><rect x="17.2" y="3.8" width="3" height="3" rx="0.8" fill="currentColor"/></svg>;
+      case 'arrow':
+        return <svg {...common}><path d="M5.5 18.5L18 6M11 6h7v7" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+      case 'rectangle':
+        return <svg {...common}><rect x="4.5" y="6" width="15" height="12" rx="2.2" stroke="currentColor" strokeWidth="1.7"/></svg>;
+      case 'highlight':
+        return <svg {...common}><path d="M14.5 4.5l5 5-8 8-4.5-1-1-4.5 8.5-7.5Z" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round"/><path d="M4.5 19.5h15" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round"/></svg>;
+      case 'text':
+        return <svg {...common}><path d="M6 6.5h12M12 6.5v11.5M9 18h6" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round"/></svg>;
+      case 'blur':
+        return <svg {...common}><rect x="4.5" y="4.5" width="15" height="15" rx="3" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.5 2.5"/><path d="M9.5 4.5v15M14.5 4.5v15M4.5 9.5h15M4.5 14.5h15" stroke="currentColor" strokeWidth="1.1" opacity="0.55"/></svg>;
+      case 'undo':
+        return <svg {...common}><path d="M8.5 6.5L4.5 10.5l4 4M5 10.5h9.5a4.5 4.5 0 1 1 0 9H12" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+      case 'pause':
+        return <svg {...common}><rect x="6.5" y="5.5" width="3.5" height="13" rx="1.2" stroke="currentColor" strokeWidth="1.65"/><rect x="14" y="5.5" width="3.5" height="13" rx="1.2" stroke="currentColor" strokeWidth="1.65"/></svg>;
+      case 'play':
+        return <svg {...common}><path d="M8 5.8l10.5 6.2L8 18.2V5.8Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"/></svg>;
+      case 'stop':
+        return <svg {...common}><rect x="3.5" y="3.5" width="17" height="17" rx="4.2" fill="currentColor"/></svg>;
+      case 'restart':
+        return <svg {...common}><path d="M5 12a7 7 0 1 0 2-5M4.8 4.8v4h4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+      case 'camera':
+        return <svg {...common}><rect x="3.8" y="7.2" width="16.4" height="12" rx="2.8" stroke="currentColor" strokeWidth="1.65"/><circle cx="12" cy="13.2" r="2.8" stroke="currentColor" strokeWidth="1.65"/><path d="M9 7.2l1.1-2h3.8l1.1 2" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round"/></svg>;
+      case 'copy':
+        return <svg {...common}><rect x="8.8" y="8.2" width="10.5" height="11.5" rx="2" stroke="currentColor" strokeWidth="1.65"/><path d="M6.2 15.2H5.5a1.8 1.8 0 0 1-1.8-1.8v-8A1.8 1.8 0 0 1 5.5 3.6h7a1.8 1.8 0 0 1 1.8 1.8v.6" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round"/></svg>;
+      case 'check':
+        return <svg {...common}><path d="M5.5 12.5l4.2 4.2 8.8-9.2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+      case 'close':
+        return <svg {...common}><path d="M6.8 6.8l10.4 10.4M17.2 6.8L6.8 17.2" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round"/></svg>;
     }
   }
 
@@ -120,7 +181,7 @@ export function CaptureIcon({ set, name, size = 16 }: Props): ReactNode {
     case 'play':
       return <svg {...common}><path d="M7.5 5.5l11 6.5-11 6.5V5.5Z" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="round"/></svg>;
     case 'stop':
-      return <svg {...common}><rect x="6" y="6" width="12" height="12" rx="3.2" fill="currentColor"/></svg>;
+      return <svg {...common}><rect x="3.5" y="3.5" width="17" height="17" rx="4.2" fill="currentColor"/></svg>;
     case 'restart':
       return <svg {...common}><path d="M4.8 12a7.2 7.2 0 1 0 2.2-5.2M4.5 4.8v4.2h4.2" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round"/></svg>;
     case 'camera':

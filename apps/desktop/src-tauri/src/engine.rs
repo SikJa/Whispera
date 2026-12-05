@@ -519,10 +519,23 @@ fn persist(app: &tauri::AppHandle, id: &str, text: &str, copy: bool) -> Result<(
         audio::write_new(&result, text.as_bytes())?;
     }
     if !text.trim().is_empty() { app.state::<Store>().append_once(id, text)?; }
-    if copy && !text.trim().is_empty() && app.clipboard().write_text(text).is_err() {
-        engine
-            .recorder
-            .change(|s| s.error = "Texto guardado; no se pudo copiar automaticamente.".into());
+    if copy && !text.trim().is_empty() {
+        crate::library::hold_collection(std::time::Duration::from_millis(400));
+        let mut copied = false;
+        for attempt in 0..8 {
+            if app.clipboard().write_text(text).is_ok() {
+                copied = true;
+                break;
+            }
+            if attempt < 7 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+        if !copied {
+            engine
+                .recorder
+                .change(|s| s.error = "Texto guardado; no se pudo copiar automaticamente.".into());
+        }
     }
     if !dir.join("completed.json").exists() {
         audio::write_new(&dir.join("completed.json"), b"{\"done\":true}")?;

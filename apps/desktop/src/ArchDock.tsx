@@ -30,8 +30,17 @@ export default function ArchDock({
   const gradId = 'arch-glass-' + useId().replace(/:/g, '');
   const topRef = useRef<HTMLDivElement>(null);
   const botRef = useRef<HTMLDivElement>(null);
+  const prevEdge = useRef<DockEdge>(edge);
+  const [foldKey, setFoldKey] = useState(0);
   const vertical = edge === 'left' || edge === 'right';
   const [dims, setDims] = useState({ tw: 180, th: 36, bw: 420, bh: 44 });
+
+  useLayoutEffect(() => {
+    if (prevEdge.current !== edge) {
+      prevEdge.current = edge;
+      setFoldKey(k => k + 1);
+    }
+  }, [edge]);
 
   useLayoutEffect(() => {
     const measure = () => {
@@ -191,7 +200,8 @@ export default function ArchDock({
   return (
     <div
       ref={dockRef}
-      className={`arch-dock ${className}`}
+      key={foldKey}
+      className={`arch-dock ${foldKey > 0 ? 'arch-dock-fold' : ''} ${className}`}
       aria-label={ariaLabel}
       data-edge={edge}
       data-vertical={vertical}
@@ -210,14 +220,14 @@ export default function ArchDock({
       >
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="rgba(32, 32, 40, 0.92)" />
-            <stop offset="100%" stopColor="rgba(18, 18, 24, 0.94)" />
+            <stop offset="0%" stopColor="var(--arch-fill-top, rgba(22, 22, 24, 0.96))" />
+            <stop offset="100%" stopColor="var(--arch-fill-bot, rgba(16, 16, 18, 0.98))" />
           </linearGradient>
         </defs>
         <path
           d={d}
           fill={`url(#${gradId})`}
-          stroke="rgba(255, 255, 255, 0.18)"
+          stroke="var(--arch-stroke, rgba(255, 255, 255, 0.13))"
           strokeWidth="1.2"
         />
       </svg>

@@ -1,5 +1,8 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { CaptureIcon, ICON_SETS, type CaptureIconName, type IconSetId } from './capture-icons';
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { GripVertical, Maximize2, Minus, MoreHorizontal } from 'lucide-react';
+import { CaptureIcon, ICON_SETS, WHISPERA_ICONS, type CaptureIconName, type IconSetId } from './capture-icons';
+import ArchDock from './ArchDock';
+import type { DockEdge } from './CaptureDock';
 import './screen-recorder.css';
 import './capture-line.css';
 
@@ -14,440 +17,680 @@ const toolItems: readonly [CaptureIconName, string][] = [
   ['blur', 'Difuminar'],
 ];
 
+const allIconNames: readonly [CaptureIconName, string][] = [
+  ...toolItems,
+  ['undo', 'Deshacer'],
+  ['pause', 'Pausar'],
+  ['play', 'Reanudar'],
+  ['stop', 'Parar'],
+  ['restart', 'Regrabar'],
+  ['camera', 'Foto'],
+  ['copy', 'Copiar'],
+  ['close', 'Cancelar'],
+];
+
+type SurfaceId = 'obsidian' | 'carbon' | 'liquid' | 'warm' | 'light';
+const SURFACES: readonly {
+  id: SurfaceId;
+  name: string;
+  desc: string;
+  topFill: string;
+  botFill: string;
+  stroke: string;
+  ink: string;
+  muted: string;
+  activeBg: string;
+  copyBg: string;
+  copyInk: string;
+  miniBg: string;
+}[] = [
+  {
+    id: 'obsidian',
+    name: 'Obsidian Glass',
+    desc: 'Negro satinado Apple con brillo especular sutil',
+    topFill: 'rgba(34, 34, 42, 0.92)',
+    botFill: 'rgba(18, 18, 24, 0.95)',
+    stroke: 'rgba(255, 255, 255, 0.18)',
+    ink: '#f5f5f7',
+    muted: 'rgba(240, 240, 248, 0.74)',
+    activeBg: 'rgba(255, 255, 255, 0.18)',
+    copyBg: '#f5f5f7',
+    copyInk: '#141416',
+    miniBg: 'linear-gradient(180deg, rgba(34,34,42,0.92), rgba(18,18,24,0.95))',
+  },
+  {
+    id: 'carbon',
+    name: 'Carbon Matte',
+    desc: 'Carbón mate neutro tipo Pro Display, cero tinte azul',
+    topFill: 'rgba(22, 22, 24, 0.96)',
+    botFill: 'rgba(16, 16, 18, 0.98)',
+    stroke: 'rgba(255, 255, 255, 0.13)',
+    ink: '#f4f4f5',
+    muted: 'rgba(228, 228, 231, 0.68)',
+    activeBg: 'rgba(255, 255, 255, 0.14)',
+    copyBg: '#ffffff',
+    copyInk: '#111113',
+    miniBg: '#161618',
+  },
+  {
+    id: 'liquid',
+    name: 'Liquid Smoked',
+    desc: 'Cristal ahumado translúcido con borde luminoso',
+    topFill: 'rgba(24, 24, 32, 0.72)',
+    botFill: 'rgba(14, 14, 20, 0.76)',
+    stroke: 'rgba(255, 255, 255, 0.26)',
+    ink: '#ffffff',
+    muted: 'rgba(245, 245, 255, 0.78)',
+    activeBg: 'rgba(255, 255, 255, 0.22)',
+    copyBg: 'rgba(255, 255, 255, 0.92)',
+    copyInk: '#121216',
+    miniBg: 'rgba(20, 20, 28, 0.74)',
+  },
+  {
+    id: 'warm',
+    name: 'Warm Graphite',
+    desc: 'Grafito cálido editorial con acento marfil suave',
+    topFill: 'rgba(36, 33, 30, 0.94)',
+    botFill: 'rgba(24, 22, 20, 0.96)',
+    stroke: 'rgba(245, 236, 224, 0.16)',
+    ink: '#f7f3ed',
+    muted: 'rgba(232, 222, 210, 0.70)',
+    activeBg: 'rgba(247, 243, 237, 0.16)',
+    copyBg: '#f5efe6',
+    copyInk: '#1c1a18',
+    miniBg: 'linear-gradient(180deg, rgba(36,33,30,0.94), rgba(24,22,20,0.96))',
+  },
+  {
+    id: 'light',
+    name: 'Alabaster Light',
+    desc: 'Vidrio claro macOS con tinta oscura de alto contraste',
+    topFill: 'rgba(250, 250, 252, 0.92)',
+    botFill: 'rgba(238, 238, 243, 0.95)',
+    stroke: 'rgba(18, 18, 24, 0.14)',
+    ink: '#141418',
+    muted: 'rgba(24, 24, 32, 0.68)',
+    activeBg: 'rgba(20, 20, 28, 0.11)',
+    copyBg: '#16161a',
+    copyInk: '#ffffff',
+    miniBg: 'linear-gradient(180deg, rgba(250,250,252,0.92), rgba(238,238,243,0.95))',
+  },
+];
+
+type BackdropId = 'nebula' | 'white-app' | 'code-ide' | 'warm-paper';
+const BACKDROPS: readonly { id: BackdropId; name: string; bg: string; isLight: boolean }[] = [
+  { id: 'nebula', name: 'Fondo Oscuro', bg: 'radial-gradient(circle at 25% 20%, #342554 0%, #171625 50%, #0d0f16 100%)', isLight: false },
+  { id: 'white-app', name: 'Ventana Blanca', bg: 'linear-gradient(180deg, #f8f9fb 0%, #eef0f4 100%)', isLight: true },
+  { id: 'code-ide', name: 'Editor Código', bg: 'linear-gradient(135deg, #12151e 0%, #191d29 55%, #11131a 100%)', isLight: false },
+  { id: 'warm-paper', name: 'Papel Cálido', bg: 'linear-gradient(135deg, #f3ede4 0%, #e7dfd3 100%)', isLight: true },
+];
+
 const swatchColors = ['#ff453a', '#ffd60a', '#30d158', '#0a84ff', '#ffffff'];
 
-/**
- * Single continuous sculpted silhouette ("arco / oreja"):
- * - Horizontal: raised top arch seamlessly joined with concave fillets into a wider bottom tools bar.
- * - Vertical: side ear/arch seamlessly joined with concave fillets into a tall vertical tools bar.
- */
-function ArchDock({
-  top,
-  bottom,
-  vertical = false,
-  zoom = 1,
-}: {
-  top: ReactNode;
-  bottom: ReactNode;
-  vertical?: boolean;
-  zoom?: number;
-}) {
-  const topRef = useRef<HTMLDivElement>(null);
-  const botRef = useRef<HTMLDivElement>(null);
-  const [dims, setDims] = useState({ tw: 180, th: 36, bw: 420, bh: 44 });
-
-  useLayoutEffect(() => {
-    const measure = () => {
-      const t = topRef.current;
-      const b = botRef.current;
-      if (!t || !b) return;
-      setDims({
-        tw: Math.ceil(t.offsetWidth),
-        th: Math.ceil(t.offsetHeight),
-        bw: Math.ceil(b.offsetWidth),
-        bh: Math.ceil(b.offsetHeight),
-      });
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    if (topRef.current) ro.observe(topRef.current);
-    if (botRef.current) ro.observe(botRef.current);
-    return () => ro.disconnect();
-  }, [top, bottom, vertical]);
-
-  const { tw, th, bw, bh } = dims;
-  const p = 1;
-  let W: number;
-  let H: number;
-  let d: string;
-
-  if (!vertical) {
-    W = Math.max(bw, tw + 44);
-    H = th + bh;
-    const x0 = (W - tw) / 2;
-    const x1 = x0 + tw;
-    const rTop = 14;
-    const rFillet = 13;
-    const rBot = 15;
-    d = [
-      `M ${x0 + rTop} ${p}`,
-      `L ${x1 - rTop} ${p}`,
-      `Q ${x1} ${p} ${x1} ${rTop}`,
-      `L ${x1} ${th - rFillet}`,
-      `Q ${x1} ${th} ${x1 + rFillet} ${th}`,
-      `L ${W - rBot} ${th}`,
-      `Q ${W - p} ${th} ${W - p} ${th + rBot}`,
-      `L ${W - p} ${H - rBot}`,
-      `Q ${W - p} ${H - p} ${W - rBot} ${H - p}`,
-      `L ${rBot} ${H - p}`,
-      `Q ${p} ${H - p} ${p} ${H - rBot}`,
-      `L ${p} ${th + rBot}`,
-      `Q ${p} ${th} ${rBot} ${th}`,
-      `L ${x0 - rFillet} ${th}`,
-      `Q ${x0} ${th} ${x0} ${th - rFillet}`,
-      `L ${x0} ${rTop}`,
-      `Q ${x0} ${p} ${x0 + rTop} ${p}`,
-      'Z',
-    ].join(' ');
-  } else {
-    // Vertical: tall tools bar on the left, side arch ("oreja") protruding to the right
-    W = bw + tw;
-    H = Math.max(bh, th + 48);
-    const y0 = (H - th) / 2;
-    const y1 = y0 + th;
-    const rSide = 14;
-    const rFillet = 13;
-    const rMain = 15;
-    d = [
-      `M ${rMain} ${p}`,
-      `L ${bw - rMain} ${p}`,
-      `Q ${bw} ${p} ${bw} ${rMain}`,
-      `L ${bw} ${y0 - rFillet}`,
-      `Q ${bw} ${y0} ${bw + rFillet} ${y0}`,
-      `L ${W - rSide} ${y0}`,
-      `Q ${W - p} ${y0} ${W - p} ${y0 + rSide}`,
-      `L ${W - p} ${y1 - rSide}`,
-      `Q ${W - p} ${y1} ${W - rSide} ${y1}`,
-      `L ${bw + rFillet} ${y1}`,
-      `Q ${bw} ${y1} ${bw} ${y1 + rFillet}`,
-      `L ${bw} ${H - rMain}`,
-      `Q ${bw} ${H - p} ${bw - rMain} ${H - p}`,
-      `L ${rMain} ${H - p}`,
-      `Q ${p} ${H - p} ${p} ${H - rMain}`,
-      `L ${p} ${rMain}`,
-      `Q ${p} ${p} ${rMain} ${p}`,
-      'Z',
-    ].join(' ');
-  }
-
-  return (
-    <div style={{ position: 'relative', width: W, height: H, zoom, userSelect: 'none' }}>
-      <svg
-        width={W}
-        height={H}
-        viewBox={`0 0 ${W} ${H}`}
-        style={{
-          position: 'absolute',
-          inset: 0,
-          filter: 'drop-shadow(0 14px 28px rgba(0, 0, 0, 0.52))',
-          pointerEvents: 'none',
-        }}
-      >
-        <defs>
-          <linearGradient id="arch-glass-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="rgba(34, 34, 42, 0.90)" />
-            <stop offset="100%" stopColor="rgba(18, 18, 24, 0.92)" />
-          </linearGradient>
-        </defs>
-        <path
-          d={d}
-          fill="url(#arch-glass-fill)"
-          stroke="rgba(255, 255, 255, 0.18)"
-          strokeWidth="1.2"
-        />
-      </svg>
-
-      {/* Arch / Ear (top in horizontal, right side in vertical) */}
-      <div
-        ref={topRef}
-        style={
-          !vertical
-            ? {
-                position: 'absolute',
-                top: 0,
-                left: '50%',
-                transform: 'translateX(-50%)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                padding: '5px 9px 3px',
-                whiteSpace: 'nowrap',
-              }
-            : {
-                position: 'absolute',
-                right: 0,
-                top: '50%',
-                transform: 'translateY(-50%)',
-                display: 'inline-flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 4,
-                padding: '9px 6px 9px 3px',
-                whiteSpace: 'nowrap',
-              }
-        }
-      >
-        {top}
-      </div>
-
-      {/* Main tools bar (bottom in horizontal, left in vertical) */}
-      <div
-        ref={botRef}
-        style={
-          !vertical
-            ? {
-                position: 'absolute',
-                bottom: 0,
-                left: '50%',
-                transform: 'translateX(-50%)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 3,
-                padding: '6px 8px',
-                whiteSpace: 'nowrap',
-              }
-            : {
-                position: 'absolute',
-                left: 0,
-                top: '50%',
-                transform: 'translateY(-50%)',
-                display: 'inline-flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 3,
-                padding: '8px 6px',
-                whiteSpace: 'nowrap',
-              }
-        }
-      >
-        {bottom}
-      </div>
-    </div>
-  );
-}
-
 export default function DocksPreview() {
-  const [iconSet, setIconSet] = useState<IconSetId>('duotone');
-  const [vertical, setVertical] = useState(false);
+  const [baseSet, setBaseSet] = useState<IconSetId>('craft-bold');
+  const [customIcons, setCustomIcons] = useState<Partial<Record<CaptureIconName, IconSetId>>>(WHISPERA_ICONS);
+  const [surfaceId, setSurfaceId] = useState<SurfaceId>('carbon');
+  const [backdropId, setBackdropId] = useState<BackdropId>('nebula');
+  const [mode, setMode] = useState<'video' | 'image'>('video');
+  const [edge, setEdge] = useState<DockEdge>('bottom');
+  const [minimized, setMinimized] = useState(false);
   const [tool, setTool] = useState<CaptureIconName>('pen');
   const [paused, setPaused] = useState(false);
   const [copied, setCopied] = useState(false);
   const [color, setColor] = useState('#ff453a');
   const [width, setWidth] = useState(3);
-  const [zoom, setZoom] = useState(1);
+  const [edgePulse, setEdgePulse] = useState(false);
 
-  const cycleColor = () => setColor(swatchColors[(swatchColors.indexOf(color) + 1) % swatchColors.length]);
-  const cycleWidth = () => {
-    const widths = [2, 3, 5, 8];
-    setWidth(widths[(widths.indexOf(width) + 1) % widths.length]);
+  // Sliding active tool pill (transitions-dev #16)
+  const toolBarRef = useRef<HTMLDivElement>(null);
+  const [pill, setPill] = useState<{ x: number; y: number; w: number; h: number }>({ x: 0, y: 0, w: 30, h: 30 });
+
+  // Interactive drag inside simulated monitor
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [draggingPos, setDraggingPos] = useState<{ x: number; y: number } | null>(null);
+  const [previewEdge, setPreviewEdge] = useState<DockEdge | null>(null);
+
+  const surface = SURFACES.find(s => s.id === surfaceId)!;
+  const backdrop = BACKDROPS.find(b => b.id === backdropId)!;
+  const activeEdge = previewEdge ?? edge;
+  const vertical = activeEdge === 'left' || activeEdge === 'right';
+
+  const iconFor = (name: CaptureIconName): IconSetId => customIcons[name] ?? baseSet;
+
+  const selectEdge = (next: DockEdge) => {
+    if (next === edge) return;
+    setEdge(next);
+    setEdgePulse(true);
+    setTimeout(() => setEdgePulse(false), 260);
   };
+
+  useLayoutEffect(() => {
+    const bar = toolBarRef.current;
+    if (!bar || minimized) return;
+    const activeBtn = bar.querySelector<HTMLButtonElement>(`button[data-tool="${tool}"]`);
+    if (!activeBtn) return;
+    setPill({
+      x: activeBtn.offsetLeft,
+      y: activeBtn.offsetTop,
+      w: activeBtn.offsetWidth,
+      h: activeBtn.offsetHeight,
+    });
+  }, [tool, activeEdge, minimized]);
+
+  const detectStageEdge = (clientX: number, clientY: number): { x: number; y: number; edge: DockEdge } => {
+    const r = stageRef.current!.getBoundingClientRect();
+    const x = Math.max(24, Math.min(r.width - 24, clientX - r.left));
+    const y = Math.max(24, Math.min(r.height - 24, clientY - r.top));
+    const dl = x;
+    const dr = r.width - x;
+    const dt = y;
+    const db = r.height - y;
+    const min = Math.min(dl, dr, dt, db);
+    let next: DockEdge = 'bottom';
+    if (min <= 140) {
+      if (dl <= dr && dl <= dt && dl <= db) next = 'left';
+      else if (dr <= dt && dr <= db) next = 'right';
+      else if (dt <= db) next = 'top';
+      else next = 'bottom';
+    }
+    return { x, y, edge: next };
+  };
+
   const triggerCopy = () => {
     setCopied(true);
     setTimeout(() => setCopied(false), 1200);
   };
+  const cycleColor = () => setColor(swatchColors[(swatchColors.indexOf(color) + 1) % swatchColors.length]);
+  const cycleWidth = () => {
+    const ws = [2, 3, 5, 8];
+    setWidth(ws[(ws.indexOf(width) + 1) % ws.length]);
+  };
 
-  const btnStyle = (active = false): React.CSSProperties => ({
-    width: 32,
-    height: 32,
+  // Dock anchor position inside simulated monitor with smooth transitions-dev motion
+  const dockAnchorStyle: CSSProperties = draggingPos
+    ? {
+        position: 'absolute',
+        left: draggingPos.x,
+        top: draggingPos.y,
+        transform: 'translate(-50%, -50%) scale(1.02)',
+        transition: 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)',
+        zIndex: 5,
+      }
+    : {
+        position: 'absolute',
+        left: activeEdge === 'left' ? 18 : activeEdge === 'right' ? 'calc(100% - 18px)' : '50%',
+        top: activeEdge === 'top' ? 18 : activeEdge === 'bottom' ? 'calc(100% - 18px)' : '50%',
+        transform:
+          activeEdge === 'left'
+            ? 'translate(0, -50%)'
+            : activeEdge === 'right'
+              ? 'translate(-100%, -50%)'
+              : activeEdge === 'top'
+                ? 'translate(-50%, 0)'
+                : 'translate(-50%, -100%)',
+        transition:
+          'left 340ms cubic-bezier(0.22, 1, 0.36, 1), top 340ms cubic-bezier(0.22, 1, 0.36, 1), transform 340ms cubic-bezier(0.34, 1.25, 0.64, 1)',
+        zIndex: 5,
+      };
+
+  const btnStyle = (active = false): CSSProperties => ({
+    position: 'relative',
+    zIndex: 1,
+    width: 30,
+    height: 30,
     border: 0,
     borderRadius: 10,
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    background: active ? 'rgba(255, 255, 255, 0.20)' : 'transparent',
-    color: active ? '#ffffff' : 'rgba(240, 240, 248, 0.78)',
+    background: 'transparent',
+    color: active ? surface.ink : surface.muted,
     cursor: 'pointer',
-    transition: 'background-color 140ms ease, color 140ms ease, transform 120ms ease',
+    transition: 'color 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 120ms cubic-bezier(0.22, 1, 0.36, 1)',
   });
 
-  // Refined Studio Duotone Stop button (no harsh neon brick)
-  const stopBtnStyle: React.CSSProperties = {
+  const stopStyle: CSSProperties = {
     width: 26,
     height: 26,
     borderRadius: 8,
     border: '1px solid rgba(255, 69, 58, 0.52)',
-    background: 'rgba(255, 69, 58, 0.22)',
-    color: '#ff5b52',
+    background: 'rgba(255, 69, 58, 0.20)',
+    color: '#ff453a',
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
     cursor: 'pointer',
-    boxShadow: 'inset 0 1px 0 rgba(255, 160, 150, 0.18)',
   };
 
-  const toolsRow = (
-    <>
-      {toolItems.map(([name, label]) => (
-        <button key={name} title={label} aria-label={label} style={btnStyle(tool === name)} onClick={() => setTool(name)}>
-          <CaptureIcon set={iconSet} name={name} size={17} />
-        </button>
-      ))}
-      <button title="Deshacer" aria-label="Deshacer" style={btnStyle()}>
-        <CaptureIcon set={iconSet} name="undo" size={16} />
-      </button>
-      <button title="Color (clic para probar)" aria-label="Color" style={btnStyle()} onClick={cycleColor}>
-        <i className="capture-line-swatch" style={{ background: color }} />
-      </button>
-      <button title={`Grosor ${width}px (clic para probar)`} aria-label="Grosor" style={btnStyle()} onClick={cycleWidth}>
-        <i className="capture-line-width-dot" style={{ width: 4 + width, height: 4 + width }} />
-      </button>
-    </>
+  const gripButton = (
+    <button
+      title="Arrastrá hacia cualquier borde del monitor"
+      style={{ ...btnStyle(), width: 22, height: 26, cursor: draggingPos ? 'grabbing' : 'grab', opacity: 0.55 }}
+      onPointerDown={e => {
+        e.preventDefault();
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        const info = detectStageEdge(e.clientX, e.clientY);
+        setDraggingPos({ x: info.x, y: info.y });
+        setPreviewEdge(info.edge);
+      }}
+      onPointerMove={e => {
+        if (!draggingPos) return;
+        const info = detectStageEdge(e.clientX, e.clientY);
+        setDraggingPos({ x: info.x, y: info.y });
+        setPreviewEdge(info.edge);
+      }}
+      onPointerUp={e => {
+        if (!draggingPos) return;
+        const info = detectStageEdge(e.clientX, e.clientY);
+        setDraggingPos(null);
+        setPreviewEdge(null);
+        selectEdge(info.edge);
+      }}
+    >
+      <GripVertical size={14} />
+    </button>
   );
 
-  const videoArchContent = (
-    <>
-      <span
+  const archTop =
+    mode === 'video' ? (
+      <>
+        <span
+          className="arch-video-time"
+          data-paused={paused}
+          data-vertical={vertical}
+          style={{ color: surface.ink }}
+        >
+          <i />
+          <output>01:34</output>
+        </span>
+        <button title={paused ? 'Reanudar' : 'Pausar'} style={{ ...btnStyle(), width: 26, height: 26 }} onClick={() => setPaused(p => !p)}>
+          <span className="t-icon-swap" data-state={paused ? 'b' : 'a'}>
+            <span className="t-icon" data-icon="a"><CaptureIcon set={iconFor('pause')} name="pause" size={15} /></span>
+            <span className="t-icon" data-icon="b"><CaptureIcon set={iconFor('play')} name="play" size={15} /></span>
+          </span>
+        </button>
+        <button title="Parar" style={stopStyle}>
+          <CaptureIcon set={iconFor('stop')} name="stop" size={15} />
+        </button>
+        <button title="Regrabar" style={{ ...btnStyle(), width: 26, height: 26 }}>
+          <CaptureIcon set={iconFor('restart')} name="restart" size={15} />
+        </button>
+        <button title="Foto" style={{ ...btnStyle(), width: 26, height: 26 }}>
+          <CaptureIcon set={iconFor('camera')} name="camera" size={15} />
+        </button>
+        <button title="Cancelar" style={{ ...btnStyle(), width: 26, height: 26 }}>
+          <CaptureIcon set={iconFor('close')} name="close" size={15} />
+        </button>
+      </>
+    ) : (
+      <button
+        className="arch-copy-btn"
+        onClick={triggerCopy}
         style={{
+          width: 'auto',
+          height: vertical ? 32 : 28,
+          padding: vertical ? '0 8px' : '0 15px',
+          borderRadius: 9,
+          border: 0,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          fontSize: 12.5,
+          fontWeight: 600,
+          whiteSpace: 'nowrap',
+          cursor: 'pointer',
+          background: copied ? '#30d158' : surface.copyBg,
+          color: copied ? '#08180c' : surface.copyInk,
+          transition: 'background-color 180ms ease, transform 220ms cubic-bezier(0.34, 1.36, 0.64, 1)',
+          transform: copied ? 'scale(1.05)' : 'scale(1)',
+        }}
+      >
+        <span className="t-icon-swap" data-state={copied ? 'b' : 'a'}>
+          <span className="t-icon" data-icon="a"><CaptureIcon set={iconFor('copy')} name="copy" size={14} /></span>
+          <span className="t-icon" data-icon="b"><CaptureIcon set={iconFor('check')} name="check" size={14} /></span>
+        </span>
+        {!vertical && <span>{copied ? 'Copiado' : 'Copiar'}</span>}
+      </button>
+    );
+
+  const archBottom = (
+    <>
+      {gripButton}
+      <div
+        ref={toolBarRef}
+        style={{
+          position: 'relative',
           display: 'inline-flex',
           flexDirection: vertical ? 'column' : 'row',
           alignItems: 'center',
-          gap: vertical ? 4 : 6,
-          padding: vertical ? '4px 2px' : '0 6px 0 4px',
-          fontSize: vertical ? 10.5 : 12.5,
-          fontWeight: 600,
-          fontVariantNumeric: 'tabular-nums',
+          gap: 2,
         }}
       >
-        <i style={{ width: 7, height: 7, borderRadius: 2, background: paused ? '#ffd60a' : '#ff453a', display: 'block' }} />
-        01:34
-      </span>
-      <button title={paused ? 'Reanudar' : 'Pausar'} style={{ ...btnStyle(), width: 26, height: 26 }} onClick={() => setPaused(p => !p)}>
-        <span className="t-icon-swap" data-state={paused ? 'b' : 'a'}>
-          <span className="t-icon" data-icon="a"><CaptureIcon set={iconSet} name="pause" size={15} /></span>
-          <span className="t-icon" data-icon="b"><CaptureIcon set={iconSet} name="play" size={15} /></span>
-        </span>
+        {/* transitions-dev #16 sliding active pill */}
+        <span
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            left: pill.x,
+            top: pill.y,
+            width: pill.w,
+            height: pill.h,
+            borderRadius: 10,
+            background: surface.activeBg,
+            transition: 'left 240ms cubic-bezier(0.22, 1, 0.36, 1), top 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+            pointerEvents: 'none',
+          }}
+        />
+        {toolItems.map(([name, label]) => (
+          <button key={name} data-tool={name} title={label} style={btnStyle(tool === name)} onClick={() => setTool(name)}>
+            <CaptureIcon set={iconFor(name)} name={name} size={16} />
+          </button>
+        ))}
+      </div>
+      <button title="Deshacer" style={btnStyle()}>
+        <CaptureIcon set={iconFor('undo')} name="undo" size={15} />
       </button>
-      <button title="Parar y guardar" style={stopBtnStyle}>
-        <CaptureIcon set={iconSet} name="stop" size={11} />
+      <button title="Color" style={btnStyle()} onClick={cycleColor}>
+        <i className="capture-line-swatch" style={{ background: color }} />
       </button>
-      <button title="Reiniciar / Regrabar" style={{ ...btnStyle(), width: 26, height: 26 }}>
-        <CaptureIcon set={iconSet} name="restart" size={15} />
+      <button title={`Grosor ${width}px`} style={btnStyle()} onClick={cycleWidth}>
+        <i className="capture-line-width-dot" style={{ width: 4 + width, height: 4 + width, background: surface.ink }} />
       </button>
-      <button title="Capturar foto" style={{ ...btnStyle(), width: 26, height: 26 }}>
-        <CaptureIcon set={iconSet} name="camera" size={15} />
+      <button title="Más" style={btnStyle()}>
+        <MoreHorizontal size={15} />
       </button>
-      <button title="Cancelar" style={{ ...btnStyle(), width: 26, height: 26 }}>
-        <CaptureIcon set={iconSet} name="close" size={15} />
+      <button title="Minimizar barra" style={btnStyle()} onClick={() => setMinimized(true)}>
+        <Minus size={14} />
       </button>
     </>
   );
 
-  const captureArchContent = (
-    <button
-      onClick={triggerCopy}
-      title="Copiar captura"
-      style={{
-        height: vertical ? 34 : 28,
-        padding: vertical ? '0 8px' : '0 16px',
-        borderRadius: 9,
-        border: 0,
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 6,
-        fontSize: 12.5,
-        fontWeight: 600,
-        cursor: 'pointer',
-        background: copied ? '#30d158' : 'rgba(255,255,255,0.94)',
-        color: copied ? '#08180c' : '#141416',
-        transition: 'background-color 160ms ease, transform 140ms ease',
-        transform: copied ? 'scale(1.04)' : 'scale(1)',
-      }}
-    >
-      <span className="t-icon-swap" data-state={copied ? 'b' : 'a'}>
-        <span className="t-icon" data-icon="a"><CaptureIcon set={iconSet} name="copy" size={14} /></span>
-        <span className="t-icon" data-icon="b"><CaptureIcon set={iconSet} name="check" size={14} /></span>
-      </span>
-      {!vertical && <span>{copied ? 'Copiado' : 'Copiar'}</span>}
-    </button>
-  );
+  const customCount = Object.keys(customIcons).length;
 
   return (
     <div style={{
       minHeight: '100dvh',
-      padding: '28px 32px 48px',
+      padding: '22px 26px 48px',
       color: '#f5f5f7',
       fontFamily: '"Instrument Sans Variable", "Segoe UI", sans-serif',
-      background: 'radial-gradient(circle at 20% 15%, #2f234a 0%, #161522 50%, #0d0e13 100%)',
+      background: '#0e0f13',
       display: 'flex',
       flexDirection: 'column',
-      gap: 24,
+      gap: 22,
     }}>
-      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 14 }}>
+      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>Dock con arco ("oreja") · Studio Duotone</h1>
-          <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'rgba(235,235,245,0.62)' }}>
-            Botón de Stop en estilo Duotone refinado + vista Horizontal y Vertical.
+          <h1 style={{ margin: 0, fontSize: 19, fontWeight: 600, letterSpacing: '-0.02em' }}>
+            Laboratorio · ArchDock, Fondos e Íconos
+          </h1>
+          <p style={{ margin: '3px 0 0', fontSize: 12.5, color: 'rgba(235,235,245,0.58)' }}>
+            Arrastrá la barra desde el grip a los 4 bordes del monitor, probá minimizar, cambiá el material de la tarjeta y combiná íconos uno por uno.
           </p>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           <button
-            onClick={() => setVertical(false)}
+            onClick={() => setMode('video')}
             style={{
-              padding: '7px 14px', borderRadius: 10, cursor: 'pointer', fontSize: 12.5, fontWeight: 550,
-              border: !vertical ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.14)',
-              background: !vertical ? 'rgba(10,132,255,0.22)' : 'rgba(255,255,255,0.06)',
-              color: '#fff',
+              padding: '6px 12px', borderRadius: 9, cursor: 'pointer', fontSize: 12, fontWeight: 550,
+              border: mode === 'video' ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
+              background: mode === 'video' ? 'rgba(10,132,255,0.2)' : 'rgba(255,255,255,0.04)', color: '#fff',
             }}
           >
-            Horizontal
+            Modo Video
           </button>
           <button
-            onClick={() => setVertical(true)}
+            onClick={() => setMode('image')}
             style={{
-              padding: '7px 14px', borderRadius: 10, cursor: 'pointer', fontSize: 12.5, fontWeight: 550,
-              border: vertical ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.14)',
-              background: vertical ? 'rgba(10,132,255,0.22)' : 'rgba(255,255,255,0.06)',
-              color: '#fff',
+              padding: '6px 12px', borderRadius: 9, cursor: 'pointer', fontSize: 12, fontWeight: 550,
+              border: mode === 'image' ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
+              background: mode === 'image' ? 'rgba(10,132,255,0.2)' : 'rgba(255,255,255,0.04)', color: '#fff',
             }}
           >
-            Vertical
+            Modo Captura
           </button>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'rgba(235,235,245,0.72)' }}>
-            {Math.round(zoom * 100)}%
-            <input type="range" min="0.85" max="1.25" step="0.05" value={zoom} onChange={e => setZoom(Number(e.target.value))} />
-          </label>
+          <button
+            onClick={() => setMinimized(m => !m)}
+            style={{
+              padding: '6px 12px', borderRadius: 9, cursor: 'pointer', fontSize: 12, fontWeight: 550,
+              border: '1px solid rgba(255,255,255,0.14)',
+              background: 'rgba(255,255,255,0.06)', color: '#fff',
+            }}
+          >
+            {minimized ? 'Expandir barra' : 'Minimizar barra'}
+          </button>
         </div>
       </header>
 
-      {/* Compact icon set bar */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        {ICON_SETS.map(s => (
-          <button
-            key={s.id}
-            onClick={() => setIconSet(s.id)}
-            style={{
-              padding: '6px 12px', borderRadius: 9, cursor: 'pointer', fontSize: 12, fontWeight: 550,
-              border: iconSet === s.id ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
-              background: iconSet === s.id ? 'rgba(10,132,255,0.18)' : 'rgba(255,255,255,0.04)',
-              color: '#f5f5f7',
-            }}
-          >
-            {s.name}
-          </button>
-        ))}
-      </div>
-
-      <div style={{ display: 'grid', gridTemplateColumns: vertical ? 'repeat(auto-fit, minmax(260px, 1fr))' : '1fr', gap: 22 }}>
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <strong style={{ fontSize: 13.5 }}>1. Modo Grabar Video ({vertical ? 'Vertical' : 'Horizontal'})</strong>
-          <div style={{
-            padding: '28px 20px',
-            borderRadius: 18,
-            background: 'linear-gradient(135deg, rgba(255,255,255,0.05), rgba(255,255,255,0.015))',
-            border: '1px solid rgba(255,255,255,0.09)',
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-          }}>
-            <ArchDock zoom={zoom} vertical={vertical} top={videoArchContent} bottom={toolsRow} />
+      {/* Live Monitor Sandbox */}
+      <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 11.5, color: 'rgba(235,235,245,0.55)', marginRight: 2 }}>Borde:</span>
+            {([['bottom', 'Abajo'], ['top', 'Arriba (espejo)'], ['left', 'Izquierda'], ['right', 'Derecha (espejo)']] as const).map(([id, label]) => (
+              <button
+                key={id}
+                onClick={() => selectEdge(id)}
+                style={{
+                  padding: '5px 10px', borderRadius: 8, cursor: 'pointer', fontSize: 11.5,
+                  border: activeEdge === id ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
+                  background: activeEdge === id ? 'rgba(10,132,255,0.2)' : 'rgba(255,255,255,0.04)', color: '#fff',
+                }}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-        </section>
-
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <strong style={{ fontSize: 13.5 }}>2. Modo Captura de Imagen ({vertical ? 'Vertical' : 'Horizontal'})</strong>
-          <div style={{
-            padding: '28px 20px',
-            borderRadius: 18,
-            background: 'linear-gradient(135deg, rgba(255,255,255,0.05), rgba(255,255,255,0.015))',
-            border: '1px solid rgba(255,255,255,0.09)',
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-          }}>
-            <ArchDock zoom={zoom} vertical={vertical} top={captureArchContent} bottom={toolsRow} />
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 11.5, color: 'rgba(235,235,245,0.55)', marginRight: 2 }}>Fondo atrás:</span>
+            {BACKDROPS.map(b => (
+              <button
+                key={b.id}
+                onClick={() => setBackdropId(b.id)}
+                style={{
+                  padding: '5px 10px', borderRadius: 8, cursor: 'pointer', fontSize: 11.5,
+                  border: backdropId === b.id ? '1px solid rgba(255,255,255,0.45)' : '1px solid rgba(255,255,255,0.12)',
+                  background: backdropId === b.id ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.04)', color: '#fff',
+                }}
+              >
+                {b.name}
+              </button>
+            ))}
           </div>
-        </section>
-      </div>
+        </div>
+
+        <div
+          ref={stageRef}
+          style={{
+            position: 'relative',
+            height: 440,
+            borderRadius: 18,
+            overflow: 'hidden',
+            border: '1px solid rgba(255,255,255,0.12)',
+            background: backdrop.bg,
+            transition: 'background 260ms ease',
+          }}
+        >
+          {/* Subtle simulated app content so translucency & contrast are easy to judge */}
+          <div style={{
+            position: 'absolute', inset: 28, borderRadius: 14, pointerEvents: 'none',
+            border: backdrop.isLight ? '1px solid rgba(0,0,0,0.08)' : '1px solid rgba(255,255,255,0.07)',
+            background: backdrop.isLight ? 'rgba(255,255,255,0.65)' : 'rgba(255,255,255,0.03)',
+            padding: 20, display: 'flex', flexDirection: 'column', gap: 10,
+          }}>
+            <div style={{ width: '32%', height: 12, borderRadius: 6, background: backdrop.isLight ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.10)' }} />
+            <div style={{ width: '62%', height: 9, borderRadius: 5, background: backdrop.isLight ? 'rgba(0,0,0,0.07)' : 'rgba(255,255,255,0.06)' }} />
+            <div style={{ width: '48%', height: 9, borderRadius: 5, background: backdrop.isLight ? 'rgba(0,0,0,0.07)' : 'rgba(255,255,255,0.06)' }} />
+          </div>
+
+          <div style={dockAnchorStyle}>
+            <div style={{
+              transform: edgePulse ? 'scale(0.96)' : 'scale(1)',
+              filter: edgePulse ? 'blur(1.5px)' : 'blur(0)',
+              transition: 'transform 260ms cubic-bezier(0.34, 1.25, 0.64, 1), filter 200ms ease',
+            }}>
+              {minimized ? (
+                <div
+                  className="arch-dock arch-dock-mini"
+                  data-vertical={vertical}
+                  style={{
+                    background: surface.miniBg,
+                    borderColor: surface.stroke,
+                    color: surface.ink,
+                    backdropFilter: surface.id === 'liquid' ? 'blur(30px) saturate(185%)' : undefined,
+                  }}
+                >
+                  {gripButton}
+                  {mode === 'video' ? (
+                    <>
+                      <span className="arch-video-time" data-paused={paused} data-vertical={vertical} style={{ color: surface.ink }}>
+                        <i /><output>01:34</output>
+                      </span>
+                      <button style={{ ...btnStyle(), width: 26, height: 26 }} onClick={() => setPaused(p => !p)}>
+                        <span className="t-icon-swap" data-state={paused ? 'b' : 'a'}>
+                          <span className="t-icon" data-icon="a"><CaptureIcon set={iconFor('pause')} name="pause" size={15} /></span>
+                          <span className="t-icon" data-icon="b"><CaptureIcon set={iconFor('play')} name="play" size={15} /></span>
+                        </span>
+                      </button>
+                      <button style={stopStyle}><CaptureIcon set={iconFor('stop')} name="stop" size={11} /></button>
+                    </>
+                  ) : (
+                    archTop
+                  )}
+                  <button title="Expandir herramientas" style={{ ...btnStyle(), width: 26, height: 26 }} onClick={() => setMinimized(false)}>
+                    <Maximize2 size={13} />
+                  </button>
+                </div>
+              ) : (
+                <ArchDock
+                  edge={activeEdge}
+                  top={archTop}
+                  bottom={archBottom}
+                  style={{
+                    color: surface.ink,
+                    '--arch-fill-top': surface.topFill,
+                    '--arch-fill-bot': surface.botFill,
+                    '--arch-stroke': surface.stroke,
+                  } as CSSProperties}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 5 Dock Card Surfaces */}
+      <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <strong style={{ fontSize: 13.5 }}>1. Estilo / fondo de la tarjeta del dock</strong>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: 8 }}>
+          {SURFACES.map(s => (
+            <button
+              key={s.id}
+              onClick={() => setSurfaceId(s.id)}
+              style={{
+                padding: '10px 12px',
+                borderRadius: 12,
+                textAlign: 'left',
+                cursor: 'pointer',
+                border: surfaceId === s.id ? '1.5px solid #0a84ff' : '1px solid rgba(255,255,255,0.11)',
+                background: surfaceId === s.id ? 'rgba(10,132,255,0.14)' : 'rgba(255,255,255,0.03)',
+                color: '#f5f5f7',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+              }}
+            >
+              <span style={{
+                width: 26, height: 26, borderRadius: 8, flexShrink: 0,
+                background: `linear-gradient(180deg, ${s.topFill}, ${s.botFill})`,
+                border: `1px solid ${s.stroke}`,
+              }} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>{s.name}</div>
+                <div style={{ fontSize: 11, color: 'rgba(235,235,245,0.55)', marginTop: 1 }}>{s.desc}</div>
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* 4 Icon Sets + Mix & Match Matrix */}
+      <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <strong style={{ fontSize: 13.5 }}>
+            2. Íconos · Elegí un set base o mezclá íconos individuales ({customCount ? `${customCount} personalizados` : 'sin mezclas'})
+          </strong>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {ICON_SETS.map(s => (
+              <button
+                key={s.id}
+                onClick={() => { setBaseSet(s.id); setCustomIcons({}); }}
+                style={{
+                  padding: '5px 10px', borderRadius: 8, cursor: 'pointer', fontSize: 11.5, fontWeight: 550,
+                  border: baseSet === s.id && !customCount ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
+                  background: baseSet === s.id && !customCount ? 'rgba(10,132,255,0.2)' : 'rgba(255,255,255,0.04)',
+                  color: '#fff',
+                }}
+              >
+                Todo {s.name}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div style={{
+          borderRadius: 14,
+          border: '1px solid rgba(255,255,255,0.10)',
+          background: 'rgba(255,255,255,0.025)',
+          overflow: 'hidden',
+        }}>
+          <div style={{
+            display: 'grid',
+            gridTemplateColumns: '120px repeat(4, 1fr)',
+            padding: '8px 12px',
+            fontSize: 11,
+            fontWeight: 600,
+            color: 'rgba(235,235,245,0.55)',
+            borderBottom: '1px solid rgba(255,255,255,0.08)',
+          }}>
+            <span>Acción</span>
+            {ICON_SETS.map(s => <span key={s.id} style={{ textAlign: 'center' }}>{s.name}</span>)}
+          </div>
+          {allIconNames.map(([name, label]) => (
+            <div
+              key={name}
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '120px repeat(4, 1fr)',
+                alignItems: 'center',
+                padding: '5px 12px',
+                borderBottom: '1px solid rgba(255,255,255,0.05)',
+              }}
+            >
+              <span style={{ fontSize: 12, color: 'rgba(235,235,245,0.76)' }}>{label}</span>
+              {ICON_SETS.map(s => {
+                const picked = iconFor(name) === s.id;
+                return (
+                  <div key={s.id} style={{ display: 'flex', justifyContent: 'center' }}>
+                    <button
+                      onClick={() => setCustomIcons(prev => ({ ...prev, [name]: s.id }))}
+                      title={`Usar ${s.name} para ${label}`}
+                      style={{
+                        width: 34, height: 30, borderRadius: 9, cursor: 'pointer',
+                        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                        border: picked ? '1px solid #0a84ff' : '1px solid transparent',
+                        background: picked ? 'rgba(10,132,255,0.22)' : 'transparent',
+                        color: picked ? '#ffffff' : 'rgba(235,235,245,0.68)',
+                      }}
+                    >
+                      <CaptureIcon set={s.id} name={name} size={17} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }

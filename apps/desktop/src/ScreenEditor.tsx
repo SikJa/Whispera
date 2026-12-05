@@ -5,7 +5,7 @@ import { selectionHex } from './palette';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { listenCapture as listen } from './capture-events';
 import { Circle, Triangle, Diamond, Hexagon, Star, MoreHorizontal, Trash2, X, Minus, Maximize2 } from 'lucide-react';
-import { CaptureIcon, type CaptureIconName } from './capture-icons';
+import { CaptureIcon, WHISPERA_ICONS, type CaptureIconName } from './capture-icons';
 import ArchDock from './ArchDock';
 import { blurredTile, bounds, commit, constrained, emptyHistory, fontSpec, hitTest, isShape, paint, redo, TEXT_FONTS, undo, type FontId, type Shape, type History, type Mark, type Point, type Tool } from './screen-annotations';
 import './screen-recorder.css';
@@ -419,9 +419,10 @@ function Toolbar({ context }: { context:Context }) {
   const openPanel=async(name:NonNullable<typeof panel>,button:HTMLButtonElement)=>{
     if(panel===name&&!closing){closePanel();return;}
     const request=++epoch.current;clearTimeout(timer.current);setClosing(false);
-    const anchor=button.getBoundingClientRect().top-layout.railY+16*dock.zoom;
+    const r=button.getBoundingClientRect();
+    const anchor=vertical?(r.top-layout.railY+r.height/2):(r.left-layout.railX+r.width/2);
     panelAnchor.current=anchor;
-    try{const next=await invoke<typeof layout>('screen_tools_panel',{id:context.id,open:true,compact,anchor,panelHeight:name==='color'?380:name==='shapes'?208:name==='more'?240:210});if(request===epoch.current){setLayout(next);setPanel(name);}}catch(e){setError(String(e));}
+    try{const next=await invoke<typeof layout>('screen_tools_panel',{id:context.id,open:true,compact,anchor,panelHeight:name==='color'?272:name==='shapes'?192:name==='more'?172:192});if(request===epoch.current){setLayout(next);setPanel(name);}}catch(e){setError(String(e));}
   };
   useEffect(()=>{if(!panel)return;const blur=()=>closePanel();const outside=(e:PointerEvent)=>{if(!(e.target as HTMLElement).closest('.arch-dock,.capture-line-panel'))closePanel();};const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();closePanel();}};window.addEventListener('blur',blur);window.addEventListener('pointerdown',outside);window.addEventListener('keydown',key,true);return()=>{window.removeEventListener('blur',blur);window.removeEventListener('pointerdown',outside);window.removeEventListener('keydown',key,true);};},[panel,compact]);
   useEffect(()=>()=>{clearTimeout(timer.current);++epoch.current;},[]);
@@ -451,28 +452,28 @@ function Toolbar({ context }: { context:Context }) {
       </span>
       <button disabled={videoBusy||!activeVideo} aria-label={paused?'Reanudar video':'Pausar video'} title={paused?'Reanudar':'Pausar'} onClick={()=>void runVideo('screen_pause')}>
         <span className="t-icon-swap" data-state={paused?'b':'a'}>
-          <span className="t-icon" data-icon="a"><CaptureIcon set="duotone" name="pause" size={15}/></span>
-          <span className="t-icon" data-icon="b"><CaptureIcon set="duotone" name="play" size={15}/></span>
+          <span className="t-icon" data-icon="a"><CaptureIcon set={WHISPERA_ICONS.pause} name="pause" size={15}/></span>
+          <span className="t-icon" data-icon="b"><CaptureIcon set={WHISPERA_ICONS.play} name="play" size={15}/></span>
         </span>
       </button>
       <button className="arch-stop-btn" disabled={videoBusy||!activeVideo} aria-label="Detener video" title="Parar y guardar video" onClick={()=>void runVideo('screen_stop')}>
-        <CaptureIcon set="duotone" name="stop" size={11}/>
+        <CaptureIcon set={WHISPERA_ICONS.stop} name="stop" size={15}/>
       </button>
       <button disabled={videoBusy||['saving','cancelling'].includes(videoStatus.phase)} aria-label="Regrabar video" title="Reiniciar / Regrabar" onClick={()=>void runVideo('screen_restart')}>
-        <CaptureIcon set="duotone" name="restart" size={15}/>
+        <CaptureIcon set={WHISPERA_ICONS.restart} name="restart" size={15}/>
       </button>
       <button disabled={videoBusy||!activeVideo} aria-label="Capturar imagen del video" title="Capturar foto" onClick={()=>void runVideo('screen_video_snapshot')}>
-        <CaptureIcon set="duotone" name="camera" size={15}/>
+        <CaptureIcon set={WHISPERA_ICONS.camera} name="camera" size={15}/>
       </button>
       <button disabled={videoBusy||['saving','cancelling'].includes(videoStatus.phase)} aria-label="Cancelar video" title="Cancelar y descartar" onClick={()=>void runVideo('screen_cancel')}>
-        <CaptureIcon set="duotone" name="close" size={15}/>
+        <CaptureIcon set={WHISPERA_ICONS.close} name="close" size={15}/>
       </button>
     </>
   ) : (
     <button className="arch-copy-btn" data-copied={copied} data-vertical={vertical} disabled={feedback.busy} title={`Copiar (${commandKey}+C)`} onClick={()=>void copyNow()}>
       <span className="t-icon-swap" data-state={copied?'b':'a'}>
-        <span className="t-icon" data-icon="a"><CaptureIcon set="duotone" name="copy" size={14}/></span>
-        <span className="t-icon" data-icon="b"><CaptureIcon set="duotone" name="check" size={14}/></span>
+        <span className="t-icon" data-icon="a"><CaptureIcon set={WHISPERA_ICONS.copy} name="copy" size={14}/></span>
+        <span className="t-icon" data-icon="b"><CaptureIcon set={WHISPERA_ICONS.check} name="check" size={14}/></span>
       </span>
       {!vertical && <span>{copied ? 'Copiado' : 'Copiar'}</span>}
     </button>
@@ -484,21 +485,21 @@ function Toolbar({ context }: { context:Context }) {
         <button key={name} title="Rectángulo (clic de nuevo o clic derecho para otras formas)" aria-label="Formas" aria-expanded={panel==='shapes'&&!closing} aria-pressed={isShape(feedback.tool)} disabled={feedback.busy}
           onClick={e=>{ if(!isShape(feedback.tool)){ void send({action:'tool',value:shape}); } else { void openPanel('shapes',e.currentTarget); } }}
           onContextMenu={e=>{ e.preventDefault(); void openPanel('shapes',e.currentTarget); }}>
-          <CaptureIcon set="duotone" name="rectangle" size={16}/>
+          <CaptureIcon set={WHISPERA_ICONS.rectangle} name="rectangle" size={16}/>
         </button>
       ) : name === 'text' ? (
         <button key={name} title="Texto (T · clic de nuevo para tipografía)" aria-label={label} aria-expanded={panel==='fonts'&&!closing} aria-pressed={feedback.tool==='text'} disabled={feedback.busy}
           onClick={e=>{ if(feedback.tool!=='text'){ void send({action:'tool',value:'text'}); } else { void openPanel('fonts',e.currentTarget); } }}
           onContextMenu={e=>{ e.preventDefault(); void openPanel('fonts',e.currentTarget); }}>
-          <CaptureIcon set="duotone" name="text" size={16}/>
+          <CaptureIcon set={WHISPERA_ICONS.text} name="text" size={16}/>
         </button>
       ) : (
         <button key={name} title={`${label} (${key})`} aria-label={label} aria-pressed={feedback.tool===name} disabled={feedback.busy} onClick={()=>void send({action:'tool',value:name})}>
-          <CaptureIcon set="duotone" name={iconName} size={16}/>
+          <CaptureIcon set={WHISPERA_ICONS[iconName]} name={iconName} size={16}/>
         </button>
       ))}
       <button title={`Deshacer (${commandKey}+Z)`} aria-label="Deshacer" disabled={!feedback.canUndo||feedback.busy} onClick={()=>void send({action:'undo'})}>
-        <CaptureIcon set="duotone" name="undo" size={15}/>
+        <CaptureIcon set={WHISPERA_ICONS.undo} name="undo" size={15}/>
       </button>
       <button aria-label="Elegir color" title="Color del trazo" aria-expanded={panel==='color'&&!closing} onClick={e=>void openPanel('color',e.currentTarget)}>
         <i className="capture-line-swatch" style={{background:feedback.color}}/>
@@ -525,19 +526,19 @@ function Toolbar({ context }: { context:Context }) {
             </span>
             <button disabled={videoBusy||!activeVideo} aria-label={paused?'Reanudar video':'Pausar video'} title={paused?'Reanudar':'Pausar'} onClick={()=>void runVideo('screen_pause')}>
               <span className="t-icon-swap" data-state={paused?'b':'a'}>
-                <span className="t-icon" data-icon="a"><CaptureIcon set="duotone" name="pause" size={15}/></span>
-                <span className="t-icon" data-icon="b"><CaptureIcon set="duotone" name="play" size={15}/></span>
+                <span className="t-icon" data-icon="a"><CaptureIcon set={WHISPERA_ICONS.pause} name="pause" size={15}/></span>
+                <span className="t-icon" data-icon="b"><CaptureIcon set={WHISPERA_ICONS.play} name="play" size={15}/></span>
               </span>
             </button>
             <button className="arch-stop-btn" disabled={videoBusy||!activeVideo} aria-label="Detener video" title="Parar y guardar video" onClick={()=>void runVideo('screen_stop')}>
-              <CaptureIcon set="duotone" name="stop" size={11}/>
+              <CaptureIcon set={WHISPERA_ICONS.stop} name="stop" size={15}/>
             </button>
           </>
         ) : (
           <button className="arch-copy-btn" data-copied={copied} data-vertical={vertical} disabled={feedback.busy} title={`Copiar (${commandKey}+C)`} onClick={()=>void copyNow()}>
             <span className="t-icon-swap" data-state={copied?'b':'a'}>
-              <span className="t-icon" data-icon="a"><CaptureIcon set="duotone" name="copy" size={14}/></span>
-              <span className="t-icon" data-icon="b"><CaptureIcon set="duotone" name="check" size={14}/></span>
+              <span className="t-icon" data-icon="a"><CaptureIcon set={WHISPERA_ICONS.copy} name="copy" size={14}/></span>
+              <span className="t-icon" data-icon="b"><CaptureIcon set={WHISPERA_ICONS.check} name="check" size={14}/></span>
             </span>
             {!vertical && <span>{copied ? 'Copiado' : 'Copiar'}</span>}
           </button>
@@ -551,8 +552,8 @@ function Toolbar({ context }: { context:Context }) {
     )}
     {notice}
     {videoStatus.error&&<div className="capture-error" role="alert">{videoStatus.error}</div>}
-  </div>{panel&&<div ref={panelElement} className={`capture-line-panel t-dropdown ${closing?'is-closing':'is-open'}`} style={{left:layout.menuX,top:layout.menuY}} data-origin="top-center" role="dialog" aria-label={panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='color'?'Color del trazo':panel==='width'?'Grosor':'Más herramientas'}>
-    {panel==='color'?<div className="palette-dialog"><PaletteContents title="Color del trazo" value={{base:'black',hex:feedback.color}} onChange={value=>void send({action:'color',value:selectionHex(value)})} close={closePanel}/></div>:<><div className="capture-panel-heading">{panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='width'?'Grosor':'Más herramientas'}<button title="Cerrar panel" aria-label="Cerrar panel" onClick={closePanel}><X size={15}/></button></div>
-    {panel==='shapes'?<div className="capture-shapes">{shapes.map(([name,Icon,label])=><button key={name} aria-label={label} aria-pressed={feedback.tool===name} onClick={()=>{setShape(name);void choose(name);}}>{name==='rectangle'?<CaptureIcon set="duotone" name="rectangle" size={22}/>:<Icon size={22}/>}<span>{label==='Círculo / elipse'?'Elipse':label}</span></button>)}</div>:panel==='fonts'?<div className="capture-menu-actions">{TEXT_FONTS.map(f=><button key={f.id} aria-pressed={feedback.font===f.id} style={{fontFamily:f.family,fontWeight:f.weight}} onClick={()=>{void send({action:'font',value:f.id});closePanel();}}>{f.label}<span style={{marginLeft:'auto',opacity:.55,fontSize:11}}>Aa</span></button>)}</div>:panel==='width'?<div className="capture-stroke-options">{([[2,'Fino'],[3,'Normal'],[5,'Medio'],[8,'Grueso']] as const).map(([width,label])=><button key={width} aria-label={`Grosor ${label.toLowerCase()}`} aria-pressed={feedback.width===width} onClick={()=>void send({action:'width',value:String(width)})}><i style={{height:width}}/>{width} px</button>)}</div>:<div className="capture-menu-actions">{([['delete',X,'Eliminar selección',!feedback.count],['clear',Trash2,'Borrar todas las marcas',!feedback.count]] as const).map(([action,Icon,label,disabled])=><button key={action} disabled={disabled||feedback.busy} onClick={()=>void send({action})}><Icon size={16}/>{label}</button>)}<button onClick={()=>{closePanel();void invoke('screen_overlay_customize',{id:context.id,action:'reset'}).catch(e=>setError(String(e)));}}><X size={14} style={{opacity:0}}/>Restablecer posición</button></div>}</>}
+  </div>{panel&&<div ref={panelElement} className={`capture-line-panel t-dropdown ${closing?'is-closing':'is-open'}`} style={{left:layout.menuX,top:layout.menuY}} data-origin="top-center" role="dialog" aria-label={panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='color'?'Color':panel==='width'?'Grosor':'Más herramientas'}>
+    {panel==='color'?<div className="palette-dialog"><PaletteContents customOnly value={{base:'black',hex:feedback.color}} onChange={value=>void send({action:'color',value:selectionHex(value)})} close={closePanel}/></div>:<><div className="capture-panel-heading">{panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='width'?'Grosor':'Más herramientas'}<button title="Cerrar panel" aria-label="Cerrar panel" onClick={closePanel}><X size={15}/></button></div>
+    {panel==='shapes'?<div className="capture-shapes">{shapes.map(([name,Icon,label])=><button key={name} aria-label={label} aria-pressed={feedback.tool===name} onClick={()=>{setShape(name);void choose(name);}}>{name==='rectangle'?<CaptureIcon set={WHISPERA_ICONS.rectangle} name="rectangle" size={22}/>:<Icon size={22}/>}<span>{label==='Círculo / elipse'?'Elipse':label}</span></button>)}</div>:panel==='fonts'?<div className="capture-menu-actions">{TEXT_FONTS.map(f=><button key={f.id} aria-pressed={feedback.font===f.id} style={{fontFamily:f.family,fontWeight:f.weight}} onClick={()=>{void send({action:'font',value:f.id});closePanel();}}>{f.label}<span style={{marginLeft:'auto',opacity:.55,fontSize:11}}>Aa</span></button>)}</div>:panel==='width'?<div className="capture-stroke-options">{([[2,'Fino'],[3,'Normal'],[5,'Medio'],[8,'Grueso']] as const).map(([width,label])=><button key={width} aria-label={`Grosor ${label.toLowerCase()}`} aria-pressed={feedback.width===width} onClick={()=>void send({action:'width',value:String(width)})}><i style={{height:width}}/>{width} px</button>)}</div>:<div className="capture-menu-actions">{([['delete',X,'Eliminar selección',!feedback.count],['clear',Trash2,'Borrar todas las marcas',!feedback.count]] as const).map(([action,Icon,label,disabled])=><button key={action} disabled={disabled||feedback.busy} onClick={()=>void send({action})}><Icon size={16}/>{label}</button>)}<button onClick={()=>{closePanel();void invoke('screen_overlay_customize',{id:context.id,action:'reset'}).catch(e=>setError(String(e)));}}><X size={14} style={{opacity:0}}/>Restablecer posición</button></div>}</>}
   </div>}</>;
 }

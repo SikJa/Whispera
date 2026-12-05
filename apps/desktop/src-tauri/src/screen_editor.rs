@@ -863,18 +863,39 @@ pub fn screen_tools_panel(app: tauri::AppHandle, window: tauri::WebviewWindow, i
         return Ok(serde_json::json!({"railX":4,"railY":4,"menuX":0,"menuY":0}));
     }
     if !anchor.is_finite() || !panel_height.is_finite() { return Err("Posicion incorrecta".into()); }
-    let gap=pixels(10.,ctx.scale) as i32;
-    let width=pixels(292.,ctx.scale).min(monitor.width.saturating_sub(2*gap as u32));
-    let height=pixels(panel_height.clamp(100.,380.),ctx.scale).min(monitor.height.saturating_sub(2*gap as u32));
-    let right=rail.x+rail.width as i32+gap;
-    let menu_x=if right+width as i32+gap<=monitor.x+monitor.width as i32 { right } else { rail.x-width as i32-gap };
-    let menu_x=fit_start(menu_x,monitor.x,monitor.width,width,gap);
-    let horizontal=editor.docks.lock().map_err(|_|"Controles ocupados")?.tools.horizontal;
-    let menu_x=if horizontal {fit_start(rail.x,monitor.x,monitor.width,width,gap)}else{menu_x};
-    let menu_y=if horizontal {
-        let below=rail.y+rail.height as i32+gap;
-        fit_start(if below+height as i32<=monitor.y+monitor.height as i32-gap {below}else{rail.y-height as i32-gap},monitor.y,monitor.height,height,gap)
-    } else {fit_start(rail.y+(anchor.clamp(0.,442.)*ctx.scale).round() as i32-height as i32/2,monitor.y,monitor.height,height,gap)};
+    let gap=pixels(6.,ctx.scale) as i32;
+    let width=pixels(236.,ctx.scale).min(monitor.width.saturating_sub(2*gap as u32));
+    let height=pixels(panel_height.clamp(96.,340.),ctx.scale).min(monitor.height.saturating_sub(2*gap as u32));
+    let dock_edge = crate::capture_docks::edge(rail, monitor, ctx.scale);
+    let is_horizontal = matches!(dock_edge, "bottom" | "top");
+    let (menu_x, menu_y) = if is_horizontal {
+        let centered_x = rail.x + (anchor.clamp(0., 700.) * ctx.scale).round() as i32 - width as i32 / 2;
+        let mx = fit_start(centered_x, monitor.x, monitor.width, width, gap);
+        let prefer_above = dock_edge == "bottom";
+        let above = rail.y - height as i32 - gap;
+        let below = rail.y + rail.height as i32 + gap;
+        let my = if prefer_above {
+            if above >= monitor.y + gap { above } else { below }
+        } else if below + height as i32 <= monitor.y + monitor.height as i32 - gap {
+            below
+        } else {
+            above
+        };
+        (mx, fit_start(my, monitor.y, monitor.height, height, gap))
+    } else {
+        let prefer_right = dock_edge == "left";
+        let right = rail.x + rail.width as i32 + gap;
+        let left = rail.x - width as i32 - gap;
+        let mx = if prefer_right {
+            if right + width as i32 <= monitor.x + monitor.width as i32 - gap { right } else { left }
+        } else if left >= monitor.x + gap {
+            left
+        } else {
+            right
+        };
+        let centered_y = rail.y + (anchor.clamp(0., 700.) * ctx.scale).round() as i32 - height as i32 / 2;
+        (fit_start(mx, monitor.x, monitor.width, width, gap), fit_start(centered_y, monitor.y, monitor.height, height, gap))
+    };
     let x=rail.x.min(menu_x);let y=rail.y.min(menu_y);
     screen::place_window(&window,Region{x,y,width:((rail.x+rail.width as i32).max(menu_x+width as i32)-x) as u32,height:((rail.y+rail.height as i32).max(menu_y+height as i32)-y) as u32,..Default::default()})?;
     Ok(serde_json::json!({"railX":(rail.x-x) as f64/ctx.scale+4.,"railY":(rail.y-y) as f64/ctx.scale+4.,"menuX":(menu_x-x) as f64/ctx.scale+4.,"menuY":(menu_y-y) as f64/ctx.scale+4.}))
@@ -888,7 +909,7 @@ pub fn screen_editor_action(
 ) -> Result<(), String> {
     let ctx = context(&app, &id)?;
     if ![
-        "tool", "color", "width", "undo", "redo", "clear", "delete", "copy", "save", "print",
+        "tool", "color", "width", "font", "undo", "redo", "clear", "delete", "copy", "save", "print",
         "close", "reselect",
     ]
     .contains(&action.action.as_str())

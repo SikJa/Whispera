@@ -90,9 +90,9 @@ export default function ArchDock({
     H = Math.max(bh, th + 48);
     const y0 = (H - th) / 2;
     const y1 = y0 + th;
-    const rSide = 14;
-    const rFillet = 13;
-    const rMain = 15;
+    const rSide = 12;
+    const rFillet = 11;
+    const rMain = 14;
     d = [
       `M ${rMain} ${p}`,
       `L ${bw - rMain} ${p}`,

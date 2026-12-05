@@ -95,9 +95,9 @@
 /* Popover panel (shapes / color / width / more) */
 .capture-line-panel {
   position: absolute;
-  width: 272px;
+  width: 224px;
   box-sizing: border-box;
-  padding: 12px;
+  padding: 10px;
   background: var(--dock-glass-panel);
   backdrop-filter: blur(30px) saturate(185%);
   -webkit-backdrop-filter: blur(30px) saturate(185%);
@@ -489,11 +489,16 @@
   font-variant-numeric: tabular-nums;
   color: var(--dock-ink);
 }
+.arch-video-time output {
+  font-size: inherit !important;
+  line-height: 1 !important;
+  font-weight: inherit;
+}
 .arch-video-time[data-vertical="true"] {
   flex-direction: column;
-  gap: 4px;
-  padding: 3px 2px;
-  font-size: 10.5px;
+  gap: 3px;
+  padding: 2px 0 3px;
+  font-size: 10px;
 }
 .arch-video-time i {
   width: 7px;

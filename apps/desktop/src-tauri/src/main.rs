@@ -311,7 +311,6 @@ async fn toggle_recorder(window: tauri::WebviewWindow, app: tauri::AppHandle) ->
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(recorder) = app.get_webview_window("recorder") {
             if recorder.is_visible().map_err(|e| e.to_string())? {
-                let _ = recorder.set_ignore_cursor_events(true);
                 recorder.hide().map_err(|e| e.to_string())?;
                 set_webview_visible(&recorder, false);
                 return Ok(());
@@ -327,7 +326,6 @@ fn prepare_recorder(app: tauri::AppHandle, visible: bool) -> Result<(), String> 
             set_webview_visible(&w, true);
             floating_window::show_passive(&w)?;
         } else {
-            let _ = w.set_ignore_cursor_events(true);
             floating_window::apply_passive(&w)?;
             set_webview_visible(&w, false);
         }
@@ -350,8 +348,6 @@ fn prepare_recorder(app: tauri::AppHandle, visible: bool) -> Result<(), String> 
     .visible(false)
     .build()
     .map_err(|e| e.to_string())?;
-    // Stay click-through until FloatingRecorder commits its exact hit region via recorder_region.
-    let _ = window.set_ignore_cursor_events(true);
     if visible {
         set_webview_visible(&window, true);
         floating_window::show_passive(&window)?;

@@ -88,9 +88,6 @@ pub async fn recorder_region(window: tauri::WebviewWindow, rects: Vec<HitRect>) 
                         return Err("No se pudo aplicar la region interactiva".into());
                     }
                 }
-                if clone.label() == "recorder" {
-                    let _ = clone.set_ignore_cursor_events(false);
-                }
                 Ok(())
                 })();
                 let _ = send.send(result);

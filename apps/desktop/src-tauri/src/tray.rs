@@ -66,7 +66,6 @@ fn window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
         .build()
         .map_err(|e| e.to_string())?;
     crate::floating_window::apply(&window)?;
-    let _ = window.set_ignore_cursor_events(true);
     Ok(window)
 }
 
@@ -100,7 +99,6 @@ pub fn show(app: &tauri::AppHandle, cursor: tauri::PhysicalPosition<f64>) -> Res
     window.set_size(tauri::PhysicalSize::new(w as u32, h as u32)).map_err(|e| e.to_string())?;
     window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
     crate::set_webview_visible(&window, true);
-    let _ = window.set_ignore_cursor_events(false);
     let _ = window.emit("tray-menu-open", ());
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())
@@ -112,7 +110,6 @@ pub fn hide(app: &tauri::AppHandle) -> Result<(), String> {
         if window.is_visible().unwrap_or(false) {
             *app.state::<TrayMenu>().hidden_at.lock().map_err(|_| "Menú ocupado")? = Some(now);
         }
-        let _ = window.set_ignore_cursor_events(true);
         window.hide().map_err(|e| e.to_string())?;
         crate::set_webview_visible(&window, false);
         // Destroy the tray WebView2 after 30s idle to reclaim its renderer RAM.

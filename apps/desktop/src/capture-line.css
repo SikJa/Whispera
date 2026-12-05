@@ -126,14 +126,14 @@
   color: var(--dock-muted);
   font-size: 11px;
   font-weight: 550;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
 }
 .capture-panel-heading button { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; }
 .capture-shapes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
-.capture-shapes button { display: flex; flex-direction: column; justify-content: center; align-items: center; height: 60px; gap: 6px; font-size: 10.5px; font-family: inherit; }
-.capture-stroke-options, .capture-menu-actions { display: flex; flex-direction: column; gap: 4px; }
-.capture-stroke-options button, .capture-menu-actions button { display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 10px; font-size: 12px; font-family: inherit; }
-.capture-stroke-options i { width: 156px; border-radius: 99px; background: currentColor; }
+.capture-shapes button { display: flex; flex-direction: column; justify-content: center; align-items: center; height: 56px; gap: 5px; font-size: 10.5px; font-family: inherit; }
+.capture-stroke-options, .capture-menu-actions { display: flex; flex-direction: column; gap: 3px; }
+.capture-stroke-options button, .capture-menu-actions button { display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 9px; font-size: 12px; font-family: inherit; }
+.capture-stroke-options i { flex: 1; min-width: 60px; border-radius: 99px; background: currentColor; }
 .capture-line-panel .palette-dialog { padding: 0; width: auto; }
 .capture-line-panel .palette-heading h2 { font-size: 13px; }
 .capture-line-panel .palette-tabs { display: flex; background: rgba(0, 0, 0, 0.28); padding: 3px; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 9px; }
@@ -205,6 +205,8 @@
 .t-dropdown[data-origin="bottom-left"] { transform-origin: bottom left; }
 .t-dropdown[data-origin="bottom-center"] { transform-origin: bottom center; }
 .t-dropdown[data-origin="bottom-right"] { transform-origin: bottom right; }
+.t-dropdown[data-origin="center-left"] { transform-origin: left center; }
+.t-dropdown[data-origin="center-right"] { transform-origin: right center; }
 .t-dropdown.is-open { transform: scale(1); opacity: 1; pointer-events: auto; }
 @starting-style { .t-dropdown.is-open { transform: scale(var(--dropdown-pre-scale)); opacity: 0; } }
 .t-dropdown.is-closing {

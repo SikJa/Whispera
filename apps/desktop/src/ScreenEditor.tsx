@@ -390,9 +390,9 @@ function Toolbar({ context }: { context:Context }) {
   const [shape,setShape]=useState<Shape>('rectangle');
   const [panel,setPanel]=useState<'shapes'|'fonts'|'color'|'width'|'more'>();
   const [closing,setClosing]=useState(false);
-  const [layout,setLayout]=useState({railX:4,railY:4,menuX:58,menuY:4});
+  const [layout,setLayout]=useState<{railX:number;railY:number;menuX:number;menuY:number;side?:string}>({railX:4,railY:4,menuX:58,menuY:4,side:'above'});
   const timer=useRef<ReturnType<typeof setTimeout>>(undefined), epoch=useRef(0);
-  const panelElement=useRef<HTMLDivElement>(null), panelAnchor=useRef(0);
+  const panelElement=useRef<HTMLDivElement>(null), panelMetrics=useRef({anchor:0,width:228,inset:0});
   useEffect(()=>{
     if(context.kind!=='video')return;
     let alive=true;let pollTimer:ReturnType<typeof setTimeout>;
@@ -416,22 +416,53 @@ function Toolbar({ context }: { context:Context }) {
     const duration=matchMedia('(prefers-reduced-motion: reduce)').matches?0:parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dropdown-close-dur'))||150;
     timer.current=setTimeout(()=>{setPanel(undefined);setClosing(false);void invoke<typeof layout>('screen_tools_panel',{id:context.id,open:false,compact,anchor:0,panelHeight:100}).then(next=>{if(request===epoch.current)setLayout(next);}).catch(e=>setError(String(e)));},duration);
   };
+  const computeInset=(anchorPos:number,pWidth:number,pHeight:number):number=>{
+    const host=dockElement.current;if(!host)return 0;
+    const topEl=host.querySelector<HTMLElement>('.arch-dock-top');
+    const botEl=host.querySelector<HTMLElement>('.arch-dock-bottom');
+    if(!topEl||!botEl)return 0;
+    const dRect=host.getBoundingClientRect(), tRect=topEl.getBoundingClientRect(), bRect=botEl.getBoundingClientRect();
+    if(!vertical){
+      const a0=tRect.left-dRect.left-4, a1=tRect.right-dRect.left+4;
+      const m0=anchorPos-pWidth/2, m1=anchorPos+pWidth/2;
+      if(m1>a0&&m0<a1)return 0;
+      return edge==='bottom'?Math.max(0,bRect.top-dRect.top):Math.max(0,dRect.bottom-bRect.bottom);
+    }
+    const a0=tRect.top-dRect.top-4, a1=tRect.bottom-dRect.top+4;
+    const m0=anchorPos-pHeight/2, m1=anchorPos+pHeight/2;
+    if(m1>a0&&m0<a1)return 0;
+    return edge==='left'?Math.max(0,dRect.right-bRect.right):Math.max(0,bRect.left-dRect.left);
+  };
   const openPanel=async(name:NonNullable<typeof panel>,button:HTMLButtonElement)=>{
     if(panel===name&&!closing){closePanel();return;}
     const request=++epoch.current;clearTimeout(timer.current);setClosing(false);
+    const host=dockElement.current;
+    const dRect=host?.getBoundingClientRect();
     const r=button.getBoundingClientRect();
-    const anchor=vertical?(r.top-layout.railY+r.height/2):(r.left-layout.railX+r.width/2);
-    panelAnchor.current=anchor;
-    try{const next=await invoke<typeof layout>('screen_tools_panel',{id:context.id,open:true,compact,anchor,panelHeight:name==='color'?272:name==='shapes'?192:name==='more'?172:192});if(request===epoch.current){setLayout(next);setPanel(name);}}catch(e){setError(String(e));}
+    const anchor=vertical
+      ?(dRect?r.top-dRect.top+r.height/2:r.top-layout.railY+r.height/2)
+      :(dRect?r.left-dRect.left+r.width/2:r.left-layout.railX+r.width/2);
+    const pWidth=name==='color'?228:name==='shapes'?216:name==='more'?204:176;
+    const pHeight=name==='color'?232:name==='shapes'?172:name==='more'?144:166;
+    const inset=computeInset(anchor,pWidth,pHeight);
+    panelMetrics.current={anchor,width:pWidth,inset};
+    try{const next=await invoke<typeof layout>('screen_tools_panel',{id:context.id,open:true,compact,anchor,panelHeight:pHeight,panelWidth:pWidth,inset});if(request===epoch.current){setLayout(next);setPanel(name);}}catch(e){setError(String(e));}
   };
   useEffect(()=>{if(!panel)return;const blur=()=>closePanel();const outside=(e:PointerEvent)=>{if(!(e.target as HTMLElement).closest('.arch-dock,.capture-line-panel'))closePanel();};const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();closePanel();}};window.addEventListener('blur',blur);window.addEventListener('pointerdown',outside);window.addEventListener('keydown',key,true);return()=>{window.removeEventListener('blur',blur);window.removeEventListener('pointerdown',outside);window.removeEventListener('keydown',key,true);};},[panel,compact]);
   useEffect(()=>()=>{clearTimeout(timer.current);++epoch.current;},[]);
   useEffect(()=>{
     const element=panelElement.current;if(!element||closing)return;
     const request=epoch.current;let height=0;
-    const observer=new ResizeObserver(()=>{const next=element.offsetHeight+8;if(next===height)return;height=next;void invoke<typeof layout>('screen_tools_panel',{id:context.id,open:true,compact,anchor:panelAnchor.current,panelHeight:height}).then(value=>{if(epoch.current===request)setLayout(value);}).catch(e=>setError(String(e)));});
+    const observer=new ResizeObserver(()=>{
+      const next=Math.ceil(element.offsetHeight);
+      if(next<40||next===height)return;height=next;
+      const {anchor,width}=panelMetrics.current;
+      const inset=computeInset(anchor,width,next);
+      panelMetrics.current.inset=inset;
+      void invoke<typeof layout>('screen_tools_panel',{id:context.id,open:true,compact,anchor,panelHeight:next,panelWidth:width,inset}).then(value=>{if(epoch.current===request)setLayout(value);}).catch(e=>setError(String(e)));
+    });
     observer.observe(element);return()=>observer.disconnect();
-  },[panel,closing,compact,context.id]);
+  },[panel,closing,compact,context.id,edge]);
   const choose=async(value:Tool)=>{closePanel();await send({action:'tool',value});};
   const toggleCompact=async()=>{
     try {
@@ -552,7 +583,7 @@ function Toolbar({ context }: { context:Context }) {
     )}
     {notice}
     {videoStatus.error&&<div className="capture-error" role="alert">{videoStatus.error}</div>}
-  </div>{panel&&<div ref={panelElement} className={`capture-line-panel t-dropdown ${closing?'is-closing':'is-open'}`} style={{left:layout.menuX,top:layout.menuY}} data-origin="top-center" role="dialog" aria-label={panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='color'?'Color':panel==='width'?'Grosor':'Más herramientas'}>
+  </div>{panel&&<div ref={panelElement} className={`capture-line-panel t-dropdown ${closing?'is-closing':'is-open'}`} style={{left:layout.menuX,top:layout.menuY,width:panelMetrics.current.width}} data-origin={layout.side==='above'?'bottom-center':layout.side==='below'?'top-center':layout.side==='right'?'center-left':'center-right'} role="dialog" aria-label={panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='color'?'Color':panel==='width'?'Grosor':'Más herramientas'}>
     {panel==='color'?<div className="palette-dialog"><PaletteContents customOnly value={{base:'black',hex:feedback.color}} onChange={value=>void send({action:'color',value:selectionHex(value)})} close={closePanel}/></div>:<><div className="capture-panel-heading">{panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='width'?'Grosor':'Más herramientas'}<button title="Cerrar panel" aria-label="Cerrar panel" onClick={closePanel}><X size={15}/></button></div>
     {panel==='shapes'?<div className="capture-shapes">{shapes.map(([name,Icon,label])=><button key={name} aria-label={label} aria-pressed={feedback.tool===name} onClick={()=>{setShape(name);void choose(name);}}>{name==='rectangle'?<CaptureIcon set={WHISPERA_ICONS.rectangle} name="rectangle" size={22}/>:<Icon size={22}/>}<span>{label==='Círculo / elipse'?'Elipse':label}</span></button>)}</div>:panel==='fonts'?<div className="capture-menu-actions">{TEXT_FONTS.map(f=><button key={f.id} aria-pressed={feedback.font===f.id} style={{fontFamily:f.family,fontWeight:f.weight}} onClick={()=>{void send({action:'font',value:f.id});closePanel();}}>{f.label}<span style={{marginLeft:'auto',opacity:.55,fontSize:11}}>Aa</span></button>)}</div>:panel==='width'?<div className="capture-stroke-options">{([[2,'Fino'],[3,'Normal'],[5,'Medio'],[8,'Grueso']] as const).map(([width,label])=><button key={width} aria-label={`Grosor ${label.toLowerCase()}`} aria-pressed={feedback.width===width} onClick={()=>void send({action:'width',value:String(width)})}><i style={{height:width}}/>{width} px</button>)}</div>:<div className="capture-menu-actions">{([['delete',X,'Eliminar selección',!feedback.count],['clear',Trash2,'Borrar todas las marcas',!feedback.count]] as const).map(([action,Icon,label,disabled])=><button key={action} disabled={disabled||feedback.busy} onClick={()=>void send({action})}><Icon size={16}/>{label}</button>)}<button onClick={()=>{closePanel();dock.resetPosition();}}><X size={14} style={{opacity:0}}/>Restablecer posición</button></div>}</>}
   </div>}</>;

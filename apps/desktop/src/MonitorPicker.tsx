@@ -1,9 +1,9 @@
 import { useEffect } from "react";
-import { Monitor, Smartphone } from "lucide-react";
 
 export type MonitorInfo = { index: number; name: string | null; x?: number; y?: number; width: number; height: number; primary?: boolean };
 
-// Centered Carbon Matte symmetrical card picker (Opción A) with Principal/Secundario labels and orientation icons.
+// Centered Carbon Matte picker where each card reflects the monitor's real orientation (landscape / portrait)
+// and left-to-right desk order, while keeping generous readable proportions.
 export default function MonitorPicker({ monitors, current, busy, onPick }: { monitors: MonitorInfo[]; current: number | null; busy: boolean; onPick: (index: number) => void }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -17,6 +17,8 @@ export default function MonitorPicker({ monitors, current, busy, onPick }: { mon
 
   if (!monitors.length) return null;
 
+  const ordered = [...monitors].sort((a, b) => (a.x ?? a.index) - (b.x ?? b.index) || (a.y ?? 0) - (b.y ?? 0));
+
   const roleLabel = (m: MonitorInfo) => {
     if (m.primary) return "Monitor Principal";
     if (monitors.length === 2) return "Monitor Secundario";
@@ -25,11 +27,10 @@ export default function MonitorPicker({ monitors, current, busy, onPick }: { mon
 
   return (
     <div className="monitor-picker" role="group" aria-label="Elegir pantalla para grabar">
-      <div className="monitor-grid" data-count={monitors.length}>
-        {monitors.map(m => {
-          const vertical = m.height > m.width;
-          const Icon = vertical ? Smartphone : Monitor;
-          const orient = vertical ? "Vertical" : "Horizontal";
+      <div className="monitor-stage">
+        {ordered.map(m => {
+          const shape = m.height > m.width ? "portrait" : m.width / Math.max(1, m.height) >= 2.05 ? "ultrawide" : "landscape";
+          const orient = shape === "portrait" ? "Vertical" : "Horizontal";
           return (
             <button
               key={m.index}
@@ -38,17 +39,18 @@ export default function MonitorPicker({ monitors, current, busy, onPick }: { mon
               className="monitor-tile"
               data-index={m.index}
               data-current={m.index === current}
+              data-shape={shape}
               aria-label={`${roleLabel(m)}, ${m.width} × ${m.height}, ${orient}`}
               title={`${roleLabel(m)} (${m.width} × ${m.height} · ${orient})`}
               onClick={e => { if (e.detail === 0) onPick(m.index); }}
             >
               <div className="monitor-tile-head">
-                <Icon className="monitor-tile-icon" size={20} strokeWidth={1.7} aria-hidden="true" />
                 <span className="monitor-key">{m.index + 1}</span>
+                {m.index === current && <i className="monitor-current-dot" aria-hidden="true" />}
               </div>
               <div className="monitor-tile-meta">
                 <span className="monitor-label">{roleLabel(m)}</span>
-                <small className="monitor-res">{m.width} × {m.height} · {orient}</small>
+                <small className="monitor-res">{m.width} × {m.height}</small>
               </div>
             </button>
           );

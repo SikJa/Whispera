@@ -193,7 +193,7 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
 .capture-hud-esc kbd { padding:1px 6px; border-radius:5px; background:#ffffff1f; font:inherit; font-size:11px; }
 @keyframes capture-hud-esc-in { from { opacity:0; transform:translateX(-4px); } }
 @media(prefers-reduced-motion:reduce){ .capture-hud-esc { animation:none; } }
-/* Monitor picker: Opción A — symmetrical Carbon Matte cards */
+/* Monitor picker: Carbon Matte cards shaped to each monitor's real orientation (landscape / portrait) */
 .monitor-picker {
   pointer-events: none;
   position: absolute;
@@ -203,9 +203,9 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
   z-index: 3;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  width: min(440px, calc(100vw - 40px));
-  padding: 12px;
+  gap: 12px;
+  max-width: calc(100vw - 40px);
+  padding: 14px;
   color: #f5f5f7;
   border: 1px solid rgba(255, 255, 255, 0.13);
   border-radius: 18px;
@@ -218,13 +218,11 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
 @keyframes monitor-in {
   from { opacity: 0; transform: translate(-50%, calc(-50% + 6px)) scale(.97); }
 }
-.monitor-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-.monitor-grid[data-count="1"] {
-  grid-template-columns: minmax(0, 1fr);
+.monitor-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
 }
 .monitor-tile {
   pointer-events: auto;
@@ -232,32 +230,42 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 12px;
-  padding: 16px 14px;
+  padding: 12px 13px;
   border-radius: 13px;
   text-align: left;
   cursor: pointer;
   color: #f5f5f7;
   font: inherit;
-  border: 1px solid rgba(255, 255, 255, 0.10);
-  background: rgba(255, 255, 255, 0.04);
+  flex-shrink: 0;
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  box-sizing: border-box;
+}
+.monitor-tile[data-shape="landscape"] {
+  width: 224px;
+  height: 142px;
+}
+.monitor-tile[data-shape="ultrawide"] {
+  width: 258px;
+  height: 132px;
+}
+.monitor-tile[data-shape="portrait"] {
+  width: 138px;
+  height: 204px;
 }
 .monitor-tile[data-current="true"] {
-  border-color: rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.075);
 }
 .monitor-tile:hover,
 .monitor-tile:focus-visible {
   outline: none;
   border-color: #0a84ff;
   background: rgba(10, 132, 255, 0.16);
-  box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.16);
+  box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.18);
   transform: translateY(-1px);
-}
-.monitor-tile:hover .monitor-tile-icon,
-.monitor-tile:focus-visible .monitor-tile-icon {
-  color: #64b5ff;
 }
 .monitor-tile:active {
   transform: scale(.98);
@@ -271,32 +279,35 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
   align-items: center;
   justify-content: space-between;
 }
-.monitor-tile-icon {
-  color: rgba(240, 240, 248, 0.78);
-  transition: color 140ms ease;
-}
 .monitor-key {
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
   padding: 2px 7px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.09);
-  color: rgba(240, 240, 248, 0.78);
+  background: rgba(255, 255, 255, 0.10);
+  color: rgba(240, 240, 248, 0.82);
+}
+.monitor-current-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #0a84ff;
+  box-shadow: 0 0 7px rgba(10, 132, 255, 0.85);
 }
 .monitor-tile-meta {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 .monitor-label {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.25;
   color: #f5f5f7;
 }
 .monitor-res {
-  font-size: 11.5px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: rgba(235, 235, 245, 0.56);
 }
@@ -304,7 +315,8 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 2px 4px 0;
+  gap: 16px;
+  padding: 0 2px;
   font-size: 11.5px;
   color: rgba(235, 235, 245, 0.52);
 }

@@ -311,7 +311,7 @@ async fn toggle_recorder(window: tauri::WebviewWindow, app: tauri::AppHandle) ->
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(recorder) = app.get_webview_window("recorder") {
             if recorder.is_visible().map_err(|e| e.to_string())? {
-                recorder.hide().map_err(|e| e.to_string())?;
+                floating_window::hide_passive(&recorder)?;
                 set_webview_visible(&recorder, false);
                 return Ok(());
             }
@@ -325,8 +325,10 @@ fn prepare_recorder(app: tauri::AppHandle, visible: bool) -> Result<(), String> 
         if visible {
             set_webview_visible(&w, true);
             floating_window::show_passive(&w)?;
+            let _ = tauri::Emitter::emit_to(&app, "recorder", "recorder-shown", ());
         } else {
             floating_window::apply_passive(&w)?;
+            floating_window::hide_passive(&w)?;
             set_webview_visible(&w, false);
         }
         return Ok(());
@@ -351,8 +353,10 @@ fn prepare_recorder(app: tauri::AppHandle, visible: bool) -> Result<(), String> 
     if visible {
         set_webview_visible(&window, true);
         floating_window::show_passive(&window)?;
+        let _ = tauri::Emitter::emit_to(&app, "recorder", "recorder-shown", ());
     } else {
         floating_window::apply_passive(&window)?;
+        floating_window::hide_passive(&window)?;
         set_webview_visible(&window, false);
     }
     Ok(())

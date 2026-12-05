@@ -9,9 +9,10 @@ use windows::Win32::{
     Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE},
     UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
     UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST,
-        STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-        WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING,
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
+        HWND_TOPMOST, STYLESTRUCT, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_NCACTIVATE, WM_NCDESTROY,
+        WM_NCPAINT, WM_STYLECHANGING,
     },
 };
 #[derive(Deserialize)]
@@ -233,6 +234,40 @@ pub fn apply_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
 pub fn show_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
     apply_as(window, true, true)
 }
+/// Synchronously hides a passive floating window on its owning thread and collapses
+/// its Win32 hit region to 0x0 so an invisible HWND can never intercept clicks underneath.
+#[cfg(target_os = "windows")]
+pub fn hide_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
+    let window_copy = window.clone();
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    window
+        .run_on_main_thread(move || {
+            let result = window_copy.hwnd().map_err(|e| e.to_string()).and_then(|raw| {
+                let hwnd = HWND(raw.0);
+                unsafe {
+                    let empty = CreateRectRgn(0, 0, 0, 0);
+                    if !empty.0.is_null() && SetWindowRgn(hwnd, Some(empty), false) == 0 {
+                        let _ = DeleteObject(empty.into());
+                    }
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                let _ = window_copy.hide();
+                Ok(())
+            });
+            let _ = send.send(result);
+        })
+        .map_err(|e| e.to_string())?;
+    receive.recv().map_err(|e| e.to_string())?
+}
 #[cfg(target_os = "macos")]
 pub fn apply_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
     apply(window)
@@ -241,6 +276,10 @@ pub fn apply_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
 pub fn show_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
     apply(window)?;
     window.show().map_err(|e| e.to_string())
+}
+#[cfg(target_os = "macos")]
+pub fn hide_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
+    window.hide().map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -286,6 +325,8 @@ fn apply_native(hwnd: HWND, passive: bool, show: bool) -> Result<(), String> {
         );
         let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE;
         if show {
+            // Clear any 0x0 hidden region so the window paints immediately before recorder_region snaps tightly.
+            let _ = SetWindowRgn(hwnd, None, false);
             flags |= SWP_SHOWWINDOW;
         }
         SetWindowPos(

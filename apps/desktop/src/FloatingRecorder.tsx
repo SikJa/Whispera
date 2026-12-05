@@ -52,13 +52,15 @@ export default function FloatingRecorder() {
       try{await invoke('recorder_region',{rects});previous=signature;}catch(e){if(!disposed)setError(String(e));}finally{pending=false;if(dirty||performance.now()<settlingUntil)schedule();}
     };
     const schedule=()=>{if(disposed||document.hidden||timer!==undefined)return;timer=setTimeout(refresh,Math.max(0,50-(performance.now()-last)));};
-    const changed=()=>{settlingUntil=performance.now()+300;schedule();};
+    const changed=()=>{if(document.hidden){previous='';return;}settlingUntil=performance.now()+300;schedule();};
+    const shown=()=>{previous='';settlingUntil=performance.now()+400;schedule();};
     const root=document.querySelector('.floating-recorder')!;
     const observer=new MutationObserver(changed);observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['style','class','disabled','data-phase']});
     const resize=new ResizeObserver(changed);resize.observe(root);
     root.addEventListener('transitionend',changed);root.addEventListener('animationend',changed);
     window.addEventListener('resize',changed);document.addEventListener('visibilitychange',changed);changed();
-    return()=>{disposed=true;clearTimeout(timer);observer.disconnect();resize.disconnect();root.removeEventListener('transitionend',changed);root.removeEventListener('animationend',changed);window.removeEventListener('resize',changed);document.removeEventListener('visibilitychange',changed);};
+    const unlistenShown=listen('recorder-shown',shown).catch(()=>undefined);
+    return()=>{disposed=true;clearTimeout(timer);observer.disconnect();resize.disconnect();root.removeEventListener('transitionend',changed);root.removeEventListener('animationend',changed);window.removeEventListener('resize',changed);document.removeEventListener('visibilitychange',changed);void unlistenShown.then(off=>off?.());};
   },[]);
   const recording = ['recording', 'paused'].includes(state.phase);
   useEffect(() => {

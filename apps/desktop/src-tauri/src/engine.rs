@@ -289,7 +289,7 @@ fn control_locked(
 }
 fn hide_recorder(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("recorder") {
-        let _ = window.hide();
+        let _ = crate::floating_window::hide_passive(&window);
         crate::set_webview_visible(&window, false);
     }
 }
@@ -428,7 +428,13 @@ fn schedule(
                             if attempt < 2 { std::thread::sleep(std::time::Duration::from_millis(20)); }
                         }
                         if !copied { return Err("No se pudo verificar el portapapeles. El texto esta guardado.".into()); }
-                        match target { Some(target) => crate::paste::restore_and_paste_text(target, &value), None => Err("Texto copiado. No habia un campo de destino externo al iniciar.".into()) }
+                        match target {
+                            Some(target) => crate::paste::restore_and_paste_text(target, &value),
+                            None => {
+                                let _ = app_copy.state::<Store>().event("Texto copiado al portapapeles (sin campo de destino externo al iniciar)");
+                                Ok(())
+                            }
+                        }
                     }).await.map_err(|e| e.to_string()).and_then(|r| r);
                     if let Err(e) = pasted {
                         let _ = app.state::<Store>().event(&e);
@@ -436,6 +442,7 @@ fn schedule(
                         if let Some(window) = app.get_webview_window("recorder") {
                             crate::set_webview_visible(&window, true);
                             let _ = crate::floating_window::show_passive(&window);
+                            let _ = tauri::Emitter::emit_to(&app, "recorder", "recorder-shown", ());
                         }
                     }
                 }

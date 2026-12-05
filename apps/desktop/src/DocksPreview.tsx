@@ -1,423 +1,453 @@
-import { useEffect, useRef, useState } from 'react';
-import {
-  ArrowUpRight, Camera, Check, ChevronLeft, ChevronRight, Copy, GripVertical,
-  Highlighter, Minus, MoreHorizontal, MousePointer2, Pause, Pencil, Play,
-  Redo2, RotateCcw, Square, SquareDashed, Type, Undo2, X,
-} from 'lucide-react';
-import MonitorPicker, { type MonitorInfo } from './MonitorPicker';
-import CaptureFrame from './CaptureFrame';
-import { TEXT_FONTS, fontSpec, type FontId } from './screen-annotations';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { CaptureIcon, ICON_SETS, type CaptureIconName, type IconSetId } from './capture-icons';
 import './screen-recorder.css';
 import './capture-line.css';
 
-const demoTools = [
-  ['pointer', MousePointer2, 'Puntero'],
-  ['pen', Pencil, 'Lápiz'],
-  ['line', Minus, 'Línea'],
-  ['arrow', ArrowUpRight, 'Flecha'],
-  ['rectangle', Square, 'Formas'],
-  ['highlight', Highlighter, 'Resaltador'],
-  ['text', Type, 'Texto'],
-  ['blur', SquareDashed, 'Difuminar'],
-] as const;
-
-const demoMonitors: MonitorInfo[] = [
-  { index: 0, name: 'Monitor Principal', x: 0, y: 0, width: 2560, height: 1440, primary: true },
-  { index: 1, name: 'Monitor Vertical', x: 2560, y: -320, width: 1080, height: 1920, primary: false },
+const toolItems: readonly [CaptureIconName, string][] = [
+  ['pointer', 'Puntero'],
+  ['pen', 'Lápiz'],
+  ['line', 'Línea'],
+  ['arrow', 'Flecha'],
+  ['rectangle', 'Rectángulo'],
+  ['highlight', 'Resaltador'],
+  ['text', 'Texto'],
+  ['blur', 'Difuminar'],
 ];
 
-export default function DocksPreview() {
-  const [tab, setTab] = useState<'docks' | 'selector'>('docks');
-  const [tool, setTool] = useState<string>('pen');
-  const [horizontal, setHorizontal] = useState(false);
-  const [paused, setPaused] = useState(false);
-  const [compactHud, setCompactHud] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [zoom, setZoom] = useState(1);
-  const [font, setFont] = useState<FontId>('sans');
-  const [sampleText, setSampleText] = useState('Whispera Texto');
+const swatchColors = ['#ff453a', '#ffd60a', '#30d158', '#0a84ff', '#ffffff'];
 
-  // Interactive selector + 1.5s countdown sandbox
-  const [selKind, setSelKind] = useState<'video' | 'image'>('video');
-  const [selOrigin, setSelOrigin] = useState<{ x: number; y: number }>();
-  const [selEnd, setSelEnd] = useState<{ x: number; y: number }>();
-  const [pickedMsg, setPickedMsg] = useState('');
-  const [countdown, setCountdown] = useState<number | null>(null);
-  const countdownTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const anchorRef = useRef<{ x: number; y: number } | undefined>(undefined);
-  const stageRef = useRef<HTMLDivElement>(null);
+/**
+ * Single continuous sculpted silhouette ("arco / oreja"):
+ * - Horizontal: raised top arch seamlessly joined with concave fillets into a wider bottom tools bar.
+ * - Vertical: side ear/arch seamlessly joined with concave fillets into a tall vertical tools bar.
+ */
+function ArchDock({
+  top,
+  bottom,
+  vertical = false,
+  zoom = 1,
+}: {
+  top: ReactNode;
+  bottom: ReactNode;
+  vertical?: boolean;
+  zoom?: number;
+}) {
+  const topRef = useRef<HTMLDivElement>(null);
+  const botRef = useRef<HTMLDivElement>(null);
+  const [dims, setDims] = useState({ tw: 180, th: 36, bw: 420, bh: 44 });
 
-  useEffect(() => () => clearTimeout(countdownTimer.current), []);
-
-  const triggerCountdown = (doneMsg: string) => {
-    clearTimeout(countdownTimer.current);
-    setCountdown(3);
-    let step = 3;
-    const tick = () => {
-      step -= 1;
-      if (step > 0) {
-        setCountdown(step);
-        countdownTimer.current = setTimeout(tick, 500);
-      } else {
-        setCountdown(null);
-        setPickedMsg(doneMsg);
-      }
+  useLayoutEffect(() => {
+    const measure = () => {
+      const t = topRef.current;
+      const b = botRef.current;
+      if (!t || !b) return;
+      setDims({
+        tw: Math.ceil(t.offsetWidth),
+        th: Math.ceil(t.offsetHeight),
+        bw: Math.ceil(b.offsetWidth),
+        bh: Math.ceil(b.offsetHeight),
+      });
     };
-    countdownTimer.current = setTimeout(tick, 500);
-  };
+    measure();
+    const ro = new ResizeObserver(measure);
+    if (topRef.current) ro.observe(topRef.current);
+    if (botRef.current) ro.observe(botRef.current);
+    return () => ro.disconnect();
+  }, [top, bottom, vertical]);
 
+  const { tw, th, bw, bh } = dims;
+  const p = 1;
+  let W: number;
+  let H: number;
+  let d: string;
+
+  if (!vertical) {
+    W = Math.max(bw, tw + 44);
+    H = th + bh;
+    const x0 = (W - tw) / 2;
+    const x1 = x0 + tw;
+    const rTop = 14;
+    const rFillet = 13;
+    const rBot = 15;
+    d = [
+      `M ${x0 + rTop} ${p}`,
+      `L ${x1 - rTop} ${p}`,
+      `Q ${x1} ${p} ${x1} ${rTop}`,
+      `L ${x1} ${th - rFillet}`,
+      `Q ${x1} ${th} ${x1 + rFillet} ${th}`,
+      `L ${W - rBot} ${th}`,
+      `Q ${W - p} ${th} ${W - p} ${th + rBot}`,
+      `L ${W - p} ${H - rBot}`,
+      `Q ${W - p} ${H - p} ${W - rBot} ${H - p}`,
+      `L ${rBot} ${H - p}`,
+      `Q ${p} ${H - p} ${p} ${H - rBot}`,
+      `L ${p} ${th + rBot}`,
+      `Q ${p} ${th} ${rBot} ${th}`,
+      `L ${x0 - rFillet} ${th}`,
+      `Q ${x0} ${th} ${x0} ${th - rFillet}`,
+      `L ${x0} ${rTop}`,
+      `Q ${x0} ${p} ${x0 + rTop} ${p}`,
+      'Z',
+    ].join(' ');
+  } else {
+    // Vertical: tall tools bar on the left, side arch ("oreja") protruding to the right
+    W = bw + tw;
+    H = Math.max(bh, th + 48);
+    const y0 = (H - th) / 2;
+    const y1 = y0 + th;
+    const rSide = 14;
+    const rFillet = 13;
+    const rMain = 15;
+    d = [
+      `M ${rMain} ${p}`,
+      `L ${bw - rMain} ${p}`,
+      `Q ${bw} ${p} ${bw} ${rMain}`,
+      `L ${bw} ${y0 - rFillet}`,
+      `Q ${bw} ${y0} ${bw + rFillet} ${y0}`,
+      `L ${W - rSide} ${y0}`,
+      `Q ${W - p} ${y0} ${W - p} ${y0 + rSide}`,
+      `L ${W - p} ${y1 - rSide}`,
+      `Q ${W - p} ${y1} ${W - rSide} ${y1}`,
+      `L ${bw + rFillet} ${y1}`,
+      `Q ${bw} ${y1} ${bw} ${y1 + rFillet}`,
+      `L ${bw} ${H - rMain}`,
+      `Q ${bw} ${H - p} ${bw - rMain} ${H - p}`,
+      `L ${rMain} ${H - p}`,
+      `Q ${p} ${H - p} ${p} ${H - rMain}`,
+      `L ${p} ${rMain}`,
+      `Q ${p} ${p} ${rMain} ${p}`,
+      'Z',
+    ].join(' ');
+  }
+
+  return (
+    <div style={{ position: 'relative', width: W, height: H, zoom, userSelect: 'none' }}>
+      <svg
+        width={W}
+        height={H}
+        viewBox={`0 0 ${W} ${H}`}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          filter: 'drop-shadow(0 14px 28px rgba(0, 0, 0, 0.52))',
+          pointerEvents: 'none',
+        }}
+      >
+        <defs>
+          <linearGradient id="arch-glass-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="rgba(34, 34, 42, 0.90)" />
+            <stop offset="100%" stopColor="rgba(18, 18, 24, 0.92)" />
+          </linearGradient>
+        </defs>
+        <path
+          d={d}
+          fill="url(#arch-glass-fill)"
+          stroke="rgba(255, 255, 255, 0.18)"
+          strokeWidth="1.2"
+        />
+      </svg>
+
+      {/* Arch / Ear (top in horizontal, right side in vertical) */}
+      <div
+        ref={topRef}
+        style={
+          !vertical
+            ? {
+                position: 'absolute',
+                top: 0,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '5px 9px 3px',
+                whiteSpace: 'nowrap',
+              }
+            : {
+                position: 'absolute',
+                right: 0,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                display: 'inline-flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 4,
+                padding: '9px 6px 9px 3px',
+                whiteSpace: 'nowrap',
+              }
+        }
+      >
+        {top}
+      </div>
+
+      {/* Main tools bar (bottom in horizontal, left in vertical) */}
+      <div
+        ref={botRef}
+        style={
+          !vertical
+            ? {
+                position: 'absolute',
+                bottom: 0,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 3,
+                padding: '6px 8px',
+                whiteSpace: 'nowrap',
+              }
+            : {
+                position: 'absolute',
+                left: 0,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                display: 'inline-flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 3,
+                padding: '8px 6px',
+                whiteSpace: 'nowrap',
+              }
+        }
+      >
+        {bottom}
+      </div>
+    </div>
+  );
+}
+
+export default function DocksPreview() {
+  const [iconSet, setIconSet] = useState<IconSetId>('duotone');
+  const [vertical, setVertical] = useState(false);
+  const [tool, setTool] = useState<CaptureIconName>('pen');
+  const [paused, setPaused] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [color, setColor] = useState('#ff453a');
+  const [width, setWidth] = useState(3);
+  const [zoom, setZoom] = useState(1);
+
+  const cycleColor = () => setColor(swatchColors[(swatchColors.indexOf(color) + 1) % swatchColors.length]);
+  const cycleWidth = () => {
+    const widths = [2, 3, 5, 8];
+    setWidth(widths[(widths.indexOf(width) + 1) % widths.length]);
+  };
   const triggerCopy = () => {
     setCopied(true);
     setTimeout(() => setCopied(false), 1200);
   };
 
-  const selRect = selOrigin && selEnd ? {
-    x: Math.min(selOrigin.x, selEnd.x),
-    y: Math.min(selOrigin.y, selEnd.y),
-    width: Math.abs(selEnd.x - selOrigin.x),
-    height: Math.abs(selEnd.y - selOrigin.y),
-  } : undefined;
-  const draggingArea = !!(selRect && (selRect.width > 5 || selRect.height > 5));
+  const btnStyle = (active = false): React.CSSProperties => ({
+    width: 32,
+    height: 32,
+    border: 0,
+    borderRadius: 10,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    background: active ? 'rgba(255, 255, 255, 0.20)' : 'transparent',
+    color: active ? '#ffffff' : 'rgba(240, 240, 248, 0.78)',
+    cursor: 'pointer',
+    transition: 'background-color 140ms ease, color 140ms ease, transform 120ms ease',
+  });
 
-  const relPoint = (e: React.PointerEvent<HTMLDivElement>) => {
-    const b = stageRef.current!.getBoundingClientRect();
-    return {
-      x: Math.max(0, Math.min(b.width, e.clientX - b.left)),
-      y: Math.max(0, Math.min(b.height, e.clientY - b.top)),
-    };
+  // Refined Studio Duotone Stop button (no harsh neon brick)
+  const stopBtnStyle: React.CSSProperties = {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    border: '1px solid rgba(255, 69, 58, 0.52)',
+    background: 'rgba(255, 69, 58, 0.22)',
+    color: '#ff5b52',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    cursor: 'pointer',
+    boxShadow: 'inset 0 1px 0 rgba(255, 160, 150, 0.18)',
   };
+
+  const toolsRow = (
+    <>
+      {toolItems.map(([name, label]) => (
+        <button key={name} title={label} aria-label={label} style={btnStyle(tool === name)} onClick={() => setTool(name)}>
+          <CaptureIcon set={iconSet} name={name} size={17} />
+        </button>
+      ))}
+      <button title="Deshacer" aria-label="Deshacer" style={btnStyle()}>
+        <CaptureIcon set={iconSet} name="undo" size={16} />
+      </button>
+      <button title="Color (clic para probar)" aria-label="Color" style={btnStyle()} onClick={cycleColor}>
+        <i className="capture-line-swatch" style={{ background: color }} />
+      </button>
+      <button title={`Grosor ${width}px (clic para probar)`} aria-label="Grosor" style={btnStyle()} onClick={cycleWidth}>
+        <i className="capture-line-width-dot" style={{ width: 4 + width, height: 4 + width }} />
+      </button>
+    </>
+  );
+
+  const videoArchContent = (
+    <>
+      <span
+        style={{
+          display: 'inline-flex',
+          flexDirection: vertical ? 'column' : 'row',
+          alignItems: 'center',
+          gap: vertical ? 4 : 6,
+          padding: vertical ? '4px 2px' : '0 6px 0 4px',
+          fontSize: vertical ? 10.5 : 12.5,
+          fontWeight: 600,
+          fontVariantNumeric: 'tabular-nums',
+        }}
+      >
+        <i style={{ width: 7, height: 7, borderRadius: 2, background: paused ? '#ffd60a' : '#ff453a', display: 'block' }} />
+        01:34
+      </span>
+      <button title={paused ? 'Reanudar' : 'Pausar'} style={{ ...btnStyle(), width: 26, height: 26 }} onClick={() => setPaused(p => !p)}>
+        <span className="t-icon-swap" data-state={paused ? 'b' : 'a'}>
+          <span className="t-icon" data-icon="a"><CaptureIcon set={iconSet} name="pause" size={15} /></span>
+          <span className="t-icon" data-icon="b"><CaptureIcon set={iconSet} name="play" size={15} /></span>
+        </span>
+      </button>
+      <button title="Parar y guardar" style={stopBtnStyle}>
+        <CaptureIcon set={iconSet} name="stop" size={11} />
+      </button>
+      <button title="Reiniciar / Regrabar" style={{ ...btnStyle(), width: 26, height: 26 }}>
+        <CaptureIcon set={iconSet} name="restart" size={15} />
+      </button>
+      <button title="Capturar foto" style={{ ...btnStyle(), width: 26, height: 26 }}>
+        <CaptureIcon set={iconSet} name="camera" size={15} />
+      </button>
+      <button title="Cancelar" style={{ ...btnStyle(), width: 26, height: 26 }}>
+        <CaptureIcon set={iconSet} name="close" size={15} />
+      </button>
+    </>
+  );
+
+  const captureArchContent = (
+    <button
+      onClick={triggerCopy}
+      title="Copiar captura"
+      style={{
+        height: vertical ? 34 : 28,
+        padding: vertical ? '0 8px' : '0 16px',
+        borderRadius: 9,
+        border: 0,
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        fontSize: 12.5,
+        fontWeight: 600,
+        cursor: 'pointer',
+        background: copied ? '#30d158' : 'rgba(255,255,255,0.94)',
+        color: copied ? '#08180c' : '#141416',
+        transition: 'background-color 160ms ease, transform 140ms ease',
+        transform: copied ? 'scale(1.04)' : 'scale(1)',
+      }}
+    >
+      <span className="t-icon-swap" data-state={copied ? 'b' : 'a'}>
+        <span className="t-icon" data-icon="a"><CaptureIcon set={iconSet} name="copy" size={14} /></span>
+        <span className="t-icon" data-icon="b"><CaptureIcon set={iconSet} name="check" size={14} /></span>
+      </span>
+      {!vertical && <span>{copied ? 'Copiado' : 'Copiar'}</span>}
+    </button>
+  );
 
   return (
     <div style={{
       minHeight: '100dvh',
-      padding: '28px 36px',
+      padding: '28px 32px 48px',
       color: '#f5f5f7',
       fontFamily: '"Instrument Sans Variable", "Segoe UI", sans-serif',
-      background: 'radial-gradient(circle at 20% 20%, #3a2354 0%, #1b1625 45%, #0e1014 100%)',
+      background: 'radial-gradient(circle at 20% 15%, #2f234a 0%, #161522 50%, #0d0e13 100%)',
       display: 'flex',
       flexDirection: 'column',
       gap: 24,
     }}>
-      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
+      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 14 }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>Vista previa · Whispera Liquid Glass</h1>
+          <h1 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>Dock con arco ("oreja") · Studio Duotone</h1>
           <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'rgba(235,235,245,0.62)' }}>
-            Docks compactos sin separadores, radios concéntricos, ícono generado, selector minimalista y contador 3·2·1 en 1.5s.
+            Botón de Stop en estilo Duotone refinado + vista Horizontal y Vertical.
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <button
-            onClick={() => setTab('docks')}
+            onClick={() => setVertical(false)}
             style={{
               padding: '7px 14px', borderRadius: 10, cursor: 'pointer', fontSize: 12.5, fontWeight: 550,
-              border: tab === 'docks' ? '1px solid rgba(10,132,255,0.8)' : '1px solid rgba(255,255,255,0.14)',
-              background: tab === 'docks' ? 'rgba(10,132,255,0.24)' : 'rgba(255,255,255,0.06)',
+              border: !vertical ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.14)',
+              background: !vertical ? 'rgba(10,132,255,0.22)' : 'rgba(255,255,255,0.06)',
               color: '#fff',
             }}
           >
-            Docks e ícono
+            Horizontal
           </button>
           <button
-            onClick={() => setTab('selector')}
+            onClick={() => setVertical(true)}
             style={{
               padding: '7px 14px', borderRadius: 10, cursor: 'pointer', fontSize: 12.5, fontWeight: 550,
-              border: tab === 'selector' ? '1px solid rgba(10,132,255,0.8)' : '1px solid rgba(255,255,255,0.14)',
-              background: tab === 'selector' ? 'rgba(10,132,255,0.24)' : 'rgba(255,255,255,0.06)',
+              border: vertical ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.14)',
+              background: vertical ? 'rgba(10,132,255,0.22)' : 'rgba(255,255,255,0.06)',
               color: '#fff',
             }}
           >
-            Selector y contador
+            Vertical
           </button>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'rgba(235,235,245,0.72)' }}>
+            {Math.round(zoom * 100)}%
+            <input type="range" min="0.85" max="1.25" step="0.05" value={zoom} onChange={e => setZoom(Number(e.target.value))} />
+          </label>
         </div>
       </header>
 
-      {tab === 'selector' ? (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                onClick={() => { setSelKind('video'); setSelOrigin(undefined); setSelEnd(undefined); setPickedMsg(''); }}
-                style={{
-                  padding: '6px 12px', borderRadius: 8, cursor: 'pointer', fontSize: 12,
-                  border: selKind === 'video' ? '1px solid rgba(255,255,255,0.35)' : '1px solid rgba(255,255,255,0.12)',
-                  background: selKind === 'video' ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.05)', color: '#fff',
-                }}
-              >
-                Modo Video
-              </button>
-              <button
-                onClick={() => { setSelKind('image'); setSelOrigin(undefined); setSelEnd(undefined); setPickedMsg(''); }}
-                style={{
-                  padding: '6px 12px', borderRadius: 8, cursor: 'pointer', fontSize: 12,
-                  border: selKind === 'image' ? '1px solid rgba(255,255,255,0.35)' : '1px solid rgba(255,255,255,0.12)',
-                  background: selKind === 'image' ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.05)', color: '#fff',
-                }}
-              >
-                Modo Captura
-              </button>
-              <button
-                onClick={() => triggerCountdown('Grabación iniciada (3·2·1 en 1.5s).')}
-                style={{
-                  padding: '6px 12px', borderRadius: 8, cursor: 'pointer', fontSize: 12,
-                  border: '1px solid rgba(10,132,255,0.5)',
-                  background: 'rgba(10,132,255,0.18)', color: '#fff',
-                }}
-              >
-                Probar contador (1.5s)
-              </button>
-            </div>
-            <span style={{ fontSize: 12, color: 'rgba(235,235,245,0.68)' }}>
-              {pickedMsg || 'Hacé clic en una pantalla (1 o 2) o arrastrá un área para ver el contador.'}
-            </span>
-          </div>
-
-          <div
-            ref={stageRef}
+      {/* Compact icon set bar */}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {ICON_SETS.map(s => (
+          <button
+            key={s.id}
+            onClick={() => setIconSet(s.id)}
             style={{
-              position: 'relative',
-              height: 520,
-              borderRadius: 18,
-              overflow: 'hidden',
-              cursor: 'crosshair',
-              userSelect: 'none',
-              border: '1px solid rgba(255,255,255,0.14)',
-              background: 'linear-gradient(135deg, #1b2845 0%, #274060 35%, #3b2667 70%, #161822 100%)',
-              boxShadow: '0 24px 60px rgba(0,0,0,0.45)',
-            }}
-            onPointerDown={(e) => {
-              if (e.button !== 0 || countdown !== null) return;
-              const target = e.target as HTMLElement;
-              const tile = target.closest<HTMLElement>('.monitor-tile');
-              if (tile) {
-                triggerCountdown(`Grabando pantalla ${Number(tile.dataset.index) + 1}.`);
-                return;
-              }
-              e.currentTarget.setPointerCapture(e.pointerId);
-              const pt = relPoint(e);
-              anchorRef.current = pt;
-              setSelOrigin(pt);
-              setSelEnd(pt);
-              setPickedMsg('');
-            }}
-            onPointerMove={(e) => {
-              if (!anchorRef.current) return;
-              setSelEnd(relPoint(e));
-            }}
-            onPointerUp={(e) => {
-              if (!anchorRef.current) return;
-              const endPt = relPoint(e);
-              const startPt = anchorRef.current;
-              anchorRef.current = undefined;
-              const w = Math.round(Math.abs(endPt.x - startPt.x));
-              const h = Math.round(Math.abs(endPt.y - startPt.y));
-              if (w >= 16 && h >= 16) {
-                if (selKind === 'video') {
-                  triggerCountdown(`Grabando área ${w} × ${h} px.`);
-                } else {
-                  setPickedMsg(`Captura lista: ${w} × ${h} px`);
-                }
-              } else {
-                setSelOrigin(undefined);
-                setSelEnd(undefined);
-              }
-            }}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              clearTimeout(countdownTimer.current);
-              setCountdown(null);
-              anchorRef.current = undefined;
-              setSelOrigin(undefined);
-              setSelEnd(undefined);
-              setPickedMsg('Cancelado.');
+              padding: '6px 12px', borderRadius: 9, cursor: 'pointer', fontSize: 12, fontWeight: 550,
+              border: iconSet === s.id ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
+              background: iconSet === s.id ? 'rgba(10,132,255,0.18)' : 'rgba(255,255,255,0.04)',
+              color: '#f5f5f7',
             }}
           >
-            <div style={{ position: 'absolute', inset: 28, display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: 20, opacity: 0.55, pointerEvents: 'none' }}>
-              <div style={{ borderRadius: 14, background: 'rgba(15,17,24,0.85)', border: '1px solid rgba(255,255,255,0.1)', padding: 18 }}>
-                <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
-                  <span style={{ width: 10, height: 10, borderRadius: '50%', background: '#ff5f56' }} />
-                  <span style={{ width: 10, height: 10, borderRadius: '50%', background: '#ffbd2e' }} />
-                  <span style={{ width: 10, height: 10, borderRadius: '50%', background: '#27c93f' }} />
-                </div>
-                <div style={{ height: 12, width: '48%', borderRadius: 6, background: 'rgba(255,255,255,0.14)', marginBottom: 10 }} />
-                <div style={{ height: 10, width: '78%', borderRadius: 6, background: 'rgba(255,255,255,0.08)', marginBottom: 8 }} />
-                <div style={{ height: 10, width: '64%', borderRadius: 6, background: 'rgba(255,255,255,0.08)' }} />
-              </div>
-              <div style={{ borderRadius: 14, background: 'rgba(24,20,38,0.82)', border: '1px solid rgba(255,255,255,0.1)', padding: 18 }}>
-                <div style={{ height: 12, width: '40%', borderRadius: 6, background: 'rgba(10,132,255,0.35)', marginBottom: 12 }} />
-                <div style={{ height: 90, borderRadius: 10, background: 'rgba(255,255,255,0.06)' }} />
-              </div>
-            </div>
+            {s.name}
+          </button>
+        ))}
+      </div>
 
-            {countdown !== null && (
-              <div className="screen-countdown-backdrop" onClick={() => { clearTimeout(countdownTimer.current); setCountdown(null); setPickedMsg('Contador cancelado.'); }}>
-                <div className="screen-countdown-card" aria-live="assertive">
-                  <span key={countdown} className="screen-countdown-num">{countdown}</span>
-                  <small>Esc</small>
-                </div>
-              </div>
-            )}
-
-            {countdown === null && selKind === 'video' && !draggingArea && (
-              <MonitorPicker
-                monitors={demoMonitors}
-                current={0}
-                busy={false}
-                onPick={(idx) => triggerCountdown(`Grabando pantalla ${idx + 1}.`)}
-              />
-            )}
-
-            {selRect && (
-              <CaptureFrame
-                className="screen-selection-rect"
-                image={selKind === 'image'}
-                dragging={true}
-                width={selRect.width}
-                height={selRect.height}
-                color="#0a84ff"
-                style={{ left: selRect.x, top: selRect.y }}
-              >
-                {selRect.width >= 8 && selRect.height >= 8 && (
-                  <div className="screen-selection-badge" style={{ top: selRect.y >= 34 ? -32 : 8, left: 8 }}>
-                    {selKind === 'image' ? 'Captura' : 'Área'} · {Math.round(selRect.width)} × {Math.round(selRect.height)}
-                  </div>
-                )}
-              </CaptureFrame>
-            )}
-
-            {countdown === null && (
-              <div className="screen-selection-help" data-dragging={draggingArea} role="status">
-                <span>{selKind === 'image' ? 'Arrastrá para capturar' : 'Arrastrá para área'}</span>
-                <kbd>Ctrl+A</kbd>
-                <kbd>Esc</kbd>
-              </div>
-            )}
+      <div style={{ display: 'grid', gridTemplateColumns: vertical ? 'repeat(auto-fit, minmax(260px, 1fr))' : '1fr', gap: 22 }}>
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <strong style={{ fontSize: 13.5 }}>1. Modo Grabar Video ({vertical ? 'Vertical' : 'Horizontal'})</strong>
+          <div style={{
+            padding: '28px 20px',
+            borderRadius: 18,
+            background: 'linear-gradient(135deg, rgba(255,255,255,0.05), rgba(255,255,255,0.015))',
+            border: '1px solid rgba(255,255,255,0.09)',
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center',
+          }}>
+            <ArchDock zoom={zoom} vertical={vertical} top={videoArchContent} bottom={toolsRow} />
           </div>
         </section>
-      ) : (
-        <>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <button
-              onClick={() => setHorizontal(h => !h)}
-              style={{ padding: '6px 12px', borderRadius: 9, border: '1px solid rgba(255,255,255,0.16)', background: 'rgba(255,255,255,0.08)', color: '#fff', cursor: 'pointer', fontSize: 12 }}
-            >
-              Toolbar: {horizontal ? 'Horizontal' : 'Vertical'}
-            </button>
-            <button
-              onClick={() => setPaused(p => !p)}
-              style={{ padding: '6px 12px', borderRadius: 9, border: '1px solid rgba(255,255,255,0.16)', background: 'rgba(255,255,255,0.08)', color: '#fff', cursor: 'pointer', fontSize: 12 }}
-            >
-              Video: {paused ? 'En pausa' : 'Grabando'}
-            </button>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'rgba(235,235,245,0.72)', marginLeft: 8 }}>
-              Escala: {Math.round(zoom * 100)}%
-              <input type="range" min="0.8" max="1.3" step="0.05" value={zoom} onChange={e => setZoom(Number(e.target.value))} />
-            </label>
+
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <strong style={{ fontSize: 13.5 }}>2. Modo Captura de Imagen ({vertical ? 'Vertical' : 'Horizontal'})</strong>
+          <div style={{
+            padding: '28px 20px',
+            borderRadius: 18,
+            background: 'linear-gradient(135deg, rgba(255,255,255,0.05), rgba(255,255,255,0.015))',
+            border: '1px solid rgba(255,255,255,0.09)',
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center',
+          }}>
+            <ArchDock zoom={zoom} vertical={vertical} top={captureArchContent} bottom={toolsRow} />
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 32, alignItems: 'start' }}>
-            <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <span style={{ fontSize: 12, color: 'rgba(235,235,245,0.6)', fontWeight: 550 }}>1. Barra de herramientas (compacta, sin rayas, Liquid Glass)</span>
-              <div style={{ position: 'relative', minHeight: horizontal ? 72 : 420, padding: 8 }}>
-                <div className="capture-dock-origin" data-settled="true" style={{ position: 'relative', left: 0, top: 0 }}>
-                  <div className="capture-toolbar capture-line" style={{ zoom }} data-horizontal={horizontal} data-compact={false}>
-                    <button className="capture-dock-grip" aria-label="Mover"><GripVertical size={13} /></button>
-                    <div className="capture-tool-list" role="toolbar">
-                      {demoTools.map(([id, Icon, label]) => (
-                        <button key={id} title={label} aria-label={label} aria-pressed={tool === id} onClick={() => setTool(id)}>
-                          <Icon size={15} strokeWidth={1.75} />
-                        </button>
-                      ))}
-                    </div>
-                    <div className="capture-line-history">
-                      <button aria-label="Deshacer"><Undo2 size={15} strokeWidth={1.75} /></button>
-                      <button aria-label="Rehacer" disabled><Redo2 size={15} strokeWidth={1.75} /></button>
-                    </div>
-                    <div className="capture-line-style">
-                      <button aria-label="Color"><i className="capture-line-swatch" style={{ background: '#ff453a' }} /></button>
-                      <button aria-label="Grosor"><i className="capture-line-width-dot" style={{ width: 7, height: 7 }} /></button>
-                      <button aria-label="Más"><MoreHorizontal size={15} strokeWidth={1.75} /></button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            <section style={{ display: 'flex', flexDirection: 'column', gap: 26 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <span style={{ fontSize: 12, color: 'rgba(235,235,245,0.6)', fontWeight: 550 }}>2. Controles de video (estilo Syka Recorder, compacto)</span>
-                <div className="capture-hud capture-line-hud" data-compact="true" data-paused={paused} style={{ position: 'relative', inset: 'auto' }}>
-                  <div className="capture-dock-origin" data-settled="true" style={{ position: 'relative', left: 0, top: 0 }}>
-                    <div className="capture-hud-controls" style={{ zoom }}>
-                      <button className="capture-dock-grip" aria-label="Mover"><GripVertical size={13} /></button>
-                      <span className="capture-hud-time"><i /><output>01:34</output></span>
-                      {!compactHud && (
-                        <>
-                          <button aria-label="Capturar imagen"><Camera size={14} /></button>
-                          <button aria-label={paused ? 'Reanudar' : 'Pausar'} onClick={() => setPaused(p => !p)}>
-                            <span className="t-icon-swap" data-state={paused ? 'b' : 'a'}>
-                              <span className="t-icon" data-icon="a"><Pause size={14} /></span>
-                              <span className="t-icon" data-icon="b"><Play size={14} /></span>
-                            </span>
-                          </button>
-                        </>
-                      )}
-                      <button className="capture-stop" aria-label="Detener"><span className="capture-stop-glyph" /></button>
-                      {!compactHud && (
-                        <>
-                          <button aria-label="Regrabar" title="Regrabar desde cero"><RotateCcw size={14} /></button>
-                          <button aria-label="Cancelar" title="Cancelar"><X size={14} /></button>
-                        </>
-                      )}
-                      <button aria-label="Contraer" onClick={() => setCompactHud(c => !c)}>
-                        {compactHud ? <ChevronRight size={13} /> : <ChevronLeft size={13} />}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <span style={{ fontSize: 12, color: 'rgba(235,235,245,0.6)', fontWeight: 550 }}>3. Acciones de captura (solo Copiar con animación — probá hacer clic)</span>
-                <div className="capture-dock-origin" data-settled="true" style={{ position: 'relative', left: 0, top: 0 }}>
-                  <div className="capture-image-actions" style={{ zoom }}>
-                    <button className="capture-copy" data-copied={copied} onClick={triggerCopy}>
-                      <span className="t-icon-swap" data-state={copied ? 'b' : 'a'}>
-                        <span className="t-icon" data-icon="a"><Copy size={14} /></span>
-                        <span className="t-icon" data-icon="b"><Check size={14} strokeWidth={2.4} /></span>
-                      </span>
-                      <span>{copied ? 'Copiado' : 'Copiar'}</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <span style={{ fontSize: 12, color: 'rgba(235,235,245,0.6)', fontWeight: 550 }}>4. Texto con 5 tipografías (probá escribir y cambiar fuente)</span>
-                <div className="screen-text-wrap" style={{ position: 'relative', left: 0, top: 0 }}>
-                  <div className="screen-text-fonts" role="group" aria-label="Tipografía">
-                    {TEXT_FONTS.map(f => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        aria-pressed={font === f.id}
-                        style={{ fontFamily: f.family }}
-                        onClick={() => setFont(f.id)}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    className="screen-text-entry"
-                    value={sampleText}
-                    onChange={e => setSampleText(e.target.value)}
-                    style={{ color: '#f5f5f7', fontSize: 22, fontFamily: fontSpec(font).family, fontWeight: fontSpec(font).weight }}
-                  />
-                </div>
-              </div>
-            </section>
-          </div>
-        </>
-      )}
+        </section>
+      </div>
     </div>
   );
 }

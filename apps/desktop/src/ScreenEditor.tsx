@@ -4,7 +4,9 @@ import { PaletteContents } from './PalettePanel';
 import { selectionHex } from './palette';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { listenCapture as listen } from './capture-events';
-import { ArrowUpRight, Camera, Check, ChevronLeft, ChevronRight, Circle, Triangle, Diamond, Hexagon, Star, MoreHorizontal, Pause, Play, Copy, Highlighter, Minus, MousePointer2, Pencil, Redo2, RotateCcw, Square, SquareDashed, Trash2, Type, Undo2, X } from 'lucide-react';
+import { Circle, Triangle, Diamond, Hexagon, Star, MoreHorizontal, Trash2, X } from 'lucide-react';
+import { CaptureIcon, type CaptureIconName } from './capture-icons';
+import ArchDock from './ArchDock';
 import { blurredTile, bounds, commit, constrained, emptyHistory, fontSpec, hitTest, isShape, paint, redo, TEXT_FONTS, undo, type FontId, type Shape, type History, type Mark, type Point, type Tool } from './screen-annotations';
 import './screen-recorder.css';
 import './capture-line.css';
@@ -20,12 +22,17 @@ type Context = CaptureContext;
 type Action = { action: string; value?: string };
 type Feedback = { tool: Tool; color: string; width: number; font: FontId; canUndo: boolean; canRedo: boolean; count: number; busy: boolean; error: string };
 const defaults: Feedback = { tool: 'pointer', color: '#ff4545', width: 3, font: 'sans', canUndo: false, canRedo: false, count: 0, busy: false, error: '' };
-const tools = [
-  ['pointer', MousePointer2, 'Puntero / seleccionar', 'V'], ['pen', Pencil, 'Lápiz', 'P'], ['line', Minus, 'Línea', 'L'],
-  ['arrow', ArrowUpRight, 'Flecha', 'A'], ['rectangle', Square, 'Recuadro', 'R'], ['highlight', Highlighter, 'Resaltador', 'H'],
-  ['text', Type, 'Texto', 'T'], ['blur', SquareDashed, 'Bloque difuminado', 'B'],
-] as const;
-const shapes = [['rectangle',Square,'Rectángulo'],['ellipse',Circle,'Círculo / elipse'],['triangle',Triangle,'Triángulo'],['diamond',Diamond,'Rombo'],['hexagon',Hexagon,'Hexágono'],['star',Star,'Estrella']] as const;
+const tools: readonly [Tool, CaptureIconName, string, string][] = [
+  ['pointer', 'pointer', 'Puntero / seleccionar', 'V'],
+  ['pen', 'pen', 'Lápiz', 'P'],
+  ['line', 'line', 'Línea', 'L'],
+  ['arrow', 'arrow', 'Flecha', 'A'],
+  ['rectangle', 'rectangle', 'Recuadro', 'R'],
+  ['highlight', 'highlight', 'Resaltador', 'H'],
+  ['text', 'text', 'Texto', 'T'],
+  ['blur', 'blur', 'Bloque difuminado', 'B'],
+];
+const shapes = [['rectangle',Circle,'Rectángulo'],['ellipse',Circle,'Círculo / elipse'],['triangle',Triangle,'Triángulo'],['diamond',Diamond,'Rombo'],['hexagon',Hexagon,'Hexágono'],['star',Star,'Estrella']] as const;
 function preferences() {
   try { const p = JSON.parse(localStorage.getItem('whispera.ink.v1') ?? '{}');
     const font: FontId = TEXT_FONTS.some(f => f.id === p.font) ? p.font : 'sans';
@@ -348,29 +355,9 @@ function EscNotice() {
   return notice?<div className="screen-esc-notice" role="status"><i/>Apretá <kbd>Esc</kbd> otra vez para terminar la grabación</div>:null;
 }
 export function ScreenTools() { const context = useContext(); return context ? <Toolbar key={context.id} context={context}/> : null; }
-export function ScreenHud() { const context = useContext(); return context ? context.kind==='video' ? <VideoHud key={context.id} context={context}/> : <ImageActions key={context.id} context={context}/> : null; }
+// Unified ArchDock now lives in ScreenTools for both video and image modes.
+export function ScreenHud() { return null; }
 type VideoStatus = {phase:string;seconds:number;error:string;notice?:string};
-function VideoHud({context}:{context:Context}) {
-  const [status,setStatus]=useState<VideoStatus>({phase:'starting',seconds:0,error:''});
-  const [busy,setBusy]=useState(false);
-  const [error,setError]=useState('');
-  const dockElement=useRef<HTMLDivElement>(null);
-  const dock=useCaptureDock(context.id,dockElement,setError);
-  useEffect(()=>{
-    let alive=true;let timer:ReturnType<typeof setTimeout>;
-    const poll=async()=>{try{const value=await invoke<VideoStatus>('screen_status');if(alive)setStatus(old=>old.phase===value.phase&&Math.floor(old.seconds)===Math.floor(value.seconds)&&old.error===value.error&&old.notice===value.notice?old:value);}catch(e){if(alive)setError(String(e));}finally{if(alive)timer=setTimeout(poll,400);}};
-    void (async()=>{await invoke('screen_overlay_layout',{id:context.id,compact:true});if(alive){await showWhenReady('screen_editor_ready',{id:context.id},()=>alive);void poll();}})().catch(e=>{if(alive)setError(String(e));});
-    return()=>{alive=false;clearTimeout(timer);};
-  },[context.id]);
-  const run=async(command:string)=>{setBusy(true);setError('');try{await invoke(command,command==='screen_video_snapshot'?{id:context.id}:undefined);}catch(e){setError(String(e));}finally{setBusy(false);}};
-  const paused=status.phase==='paused';
-  const label=status.phase==='starting'?'Iniciando…':paused?'En pausa':status.phase==='pausing'?'Pausando…':status.phase==='resuming'?'Reanudando…':status.phase==='saving'?'Preparando…':'Grabando';
-  const time=status.phase==='starting'?'Iniciando…':`${Math.floor(status.seconds/60).toString().padStart(2,'0')}:${Math.floor(status.seconds%60).toString().padStart(2,'0')}`;
-  return <div className="capture-hud capture-line-hud" data-compact="true" data-paused={paused} aria-label="Controles de video">
-    <div className="capture-dock-origin" data-settled={dock.settled}><div ref={dockElement} className="capture-hud-controls" style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties}>{dock.grip('controles de video')}<span className="capture-hud-time" title={label}><i/><output aria-label="Tiempo grabado">{time}</output></span>{status.notice&&<span role="status" className="capture-hud-esc"><kbd>Esc</kbd>{status.notice.replace(/^Apretá Esc /,"")}</span>}{!dock.compact&&<><button disabled={busy||!['recording','paused'].includes(status.phase)} aria-label="Capturar imagen del video" title="Capturar y copiar el área grabada" onClick={()=>void run('screen_video_snapshot')}><Camera size={14}/></button><button disabled={busy||!['recording','paused'].includes(status.phase)} aria-label={paused?'Reanudar video':'Pausar video'} title={paused?'Reanudar':'Pausar'} onClick={()=>void run('screen_pause')}><span className="t-icon-swap" data-state={paused?'b':'a'}><span className="t-icon" data-icon="a"><Pause size={14}/></span><span className="t-icon" data-icon="b"><Play size={14}/></span></span></button></>}<button className="capture-stop" disabled={busy||!['recording','paused'].includes(status.phase)} aria-label="Detener video" title="Detener y guardar video" onClick={()=>void run('screen_stop')}><span className="capture-stop-glyph"/></button>{!dock.compact&&<><button disabled={busy||['saving','cancelling'].includes(status.phase)} aria-label="Regrabar video" title="Regrabar desde cero" onClick={()=>void run('screen_restart')}><RotateCcw size={14}/></button><button disabled={busy||['saving','cancelling'].includes(status.phase)} aria-label="Cancelar video" title="Cancelar y descartar el video" onClick={()=>void run('screen_cancel')}><X size={14}/></button></>}{dock.sizing('controles de video')}<button aria-label={dock.compact?'Expandir controles de video':'Contraer controles de video'} title={dock.compact?'Expandir controles':'Contraer controles'} onClick={()=>void dock.change({compact:!dock.compact})}>{dock.compact?<ChevronRight size={13}/>:<ChevronLeft size={13}/>}</button></div></div>
-    {(error||status.error)&&<div role="alert" className="capture-hud-error">{error||status.error}</div>}
-  </div>;
-}
 function useEditorControls(context:Context) {
   const [feedback,setFeedback] = useState<Feedback>({...defaults,...preferences()});
   const [error,setError] = useState('');
@@ -390,38 +377,30 @@ function useEditorControls(context:Context) {
   },[context.id]);
   return {feedback,send,setError,notice:(error||feedback.error)&&<div className="capture-error" role="alert">{error||feedback.error}<button aria-label="Cerrar aviso" onClick={()=>{setError('');setFeedback(f=>({...f,error:''}));}}>×</button></div>};
 }
-function ImageActions({context}:{context:Context}) {
-  const {feedback,send,notice,setError}=useEditorControls(context);
-  const [copied,setCopied]=useState(false);
-  const dockElement=useRef<HTMLDivElement>(null);
-  const dock=useCaptureDock(context.id,dockElement,setError);
-  const copyNow = async () => {
-    setCopied(true);
-    await new Promise(r => setTimeout(r, 220));
-    await send({action:'copy'});
-  };
-  return <div className="capture-dock-origin" data-settled={dock.settled}><div ref={dockElement} style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties} className="capture-image-actions" aria-label="Acciones de captura">
-    <button className="capture-copy" data-copied={copied} disabled={feedback.busy} title={`Copiar (${commandKey}+C)`} onClick={()=>void copyNow()}>
-      <span className="t-icon-swap" data-state={copied?'b':'a'}>
-        <span className="t-icon" data-icon="a"><Copy size={14}/></span>
-        <span className="t-icon" data-icon="b"><Check size={14} strokeWidth={2.4}/></span>
-      </span>
-      <span>{copied ? 'Copiado' : 'Copiar'}</span>
-    </button>
-    {notice}
-  </div></div>;
-}
 function Toolbar({ context }: { context:Context }) {
   const {feedback,send,setError,notice}=useEditorControls(context);
+  const [videoStatus,setVideoStatus]=useState<VideoStatus>({phase:'starting',seconds:0,error:''});
+  const [videoBusy,setVideoBusy]=useState(false);
+  const [copied,setCopied]=useState(false);
   const dockElement=useRef<HTMLDivElement>(null);
   const dock=useCaptureDock(context.id,dockElement,setError,async()=>{clearTimeout(timer.current);++epoch.current;setPanel(undefined);setClosing(false);setLayout({railX:4,railY:4,menuX:58,menuY:4});await invoke('screen_tools_panel',{id:context.id,open:false,compact:dock.compact,anchor:0,panelHeight:100});});
   const compact=dock.compact;
+  const vertical=!dock.horizontal;
   const [shape,setShape]=useState<Shape>('rectangle');
   const [panel,setPanel]=useState<'shapes'|'fonts'|'color'|'width'|'more'>();
   const [closing,setClosing]=useState(false);
   const [layout,setLayout]=useState({railX:4,railY:4,menuX:58,menuY:4});
   const timer=useRef<ReturnType<typeof setTimeout>>(undefined), epoch=useRef(0);
   const panelElement=useRef<HTMLDivElement>(null), panelAnchor=useRef(0);
+  useEffect(()=>{
+    if(context.kind!=='video')return;
+    let alive=true;let pollTimer:ReturnType<typeof setTimeout>;
+    const poll=async()=>{try{const value=await invoke<VideoStatus>('screen_status');if(alive)setVideoStatus(old=>old.phase===value.phase&&Math.floor(old.seconds)===Math.floor(value.seconds)&&old.error===value.error&&old.notice===value.notice?old:value);}catch(e){if(alive)setError(String(e));}finally{if(alive)pollTimer=setTimeout(poll,400);}};
+    void poll();
+    return()=>{alive=false;clearTimeout(pollTimer);};
+  },[context.id,context.kind]);
+  const runVideo=async(command:string)=>{setVideoBusy(true);setError('');try{await invoke(command,command==='screen_video_snapshot'?{id:context.id}:undefined);}catch(e){setError(String(e));}finally{setVideoBusy(false);}};
+  const copyNow=async()=>{setCopied(true);await new Promise(r=>setTimeout(r,200));await send({action:'copy'});};
   useEffect(()=>{
     let alive=true,remove:UnlistenFn|undefined;
     void listen<string>('screen-editor-drag',e=>{
@@ -443,7 +422,7 @@ function Toolbar({ context }: { context:Context }) {
     panelAnchor.current=anchor;
     try{const next=await invoke<typeof layout>('screen_tools_panel',{id:context.id,open:true,compact,anchor,panelHeight:name==='color'?380:name==='shapes'?208:name==='more'?240:210});if(request===epoch.current){setLayout(next);setPanel(name);}}catch(e){setError(String(e));}
   };
-  useEffect(()=>{if(!panel)return;const blur=()=>closePanel();const outside=(e:PointerEvent)=>{if(!(e.target as HTMLElement).closest('.capture-line,.capture-line-panel'))closePanel();};const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();closePanel();}};window.addEventListener('blur',blur);window.addEventListener('pointerdown',outside);window.addEventListener('keydown',key,true);return()=>{window.removeEventListener('blur',blur);window.removeEventListener('pointerdown',outside);window.removeEventListener('keydown',key,true);};},[panel,compact]);
+  useEffect(()=>{if(!panel)return;const blur=()=>closePanel();const outside=(e:PointerEvent)=>{if(!(e.target as HTMLElement).closest('.arch-dock,.capture-line-panel'))closePanel();};const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();closePanel();}};window.addEventListener('blur',blur);window.addEventListener('pointerdown',outside);window.addEventListener('keydown',key,true);return()=>{window.removeEventListener('blur',blur);window.removeEventListener('pointerdown',outside);window.removeEventListener('keydown',key,true);};},[panel,compact]);
   useEffect(()=>()=>{clearTimeout(timer.current);++epoch.current;},[]);
   useEffect(()=>{
     const element=panelElement.current;if(!element||closing)return;
@@ -452,31 +431,85 @@ function Toolbar({ context }: { context:Context }) {
     observer.observe(element);return()=>observer.disconnect();
   },[panel,closing,compact,context.id]);
   const choose=async(value:Tool)=>{closePanel();await send({action:'tool',value});};
-  const ShapeIcon=shapes.find(s=>s[0]===(isShape(feedback.tool)?feedback.tool:shape))![1];
-  const toggleCompact=async()=>{
-    try { clearTimeout(timer.current);++epoch.current;setPanel(undefined);setClosing(false);if(!compact&&context.kind==='video')await send({action:'tool',value:'pointer'});await dock.change({compact:!compact});setLayout({railX:4,railY:4,menuX:58,menuY:4}); }catch(e){setError(String(e));}
-  };
-  return <><div className="capture-dock-origin" data-settled={dock.settled} style={{left:layout.railX,top:layout.railY}}><div ref={dockElement} className="capture-toolbar capture-line" style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties} data-horizontal={!!dock.horizontal} data-session={context.id} data-compact={compact} aria-label="Herramientas de captura">
-    {dock.grip('herramientas')}
-    {compact ? <button className="capture-pointer" aria-label="Usar mouse normal" title="Volver al mouse (V)" aria-pressed={feedback.tool==='pointer'} onClick={()=>void send({action:'tool',value:'pointer'})}><MousePointer2 size={18}/></button> : <>
-      <div className="capture-tool-list" role="toolbar" aria-label="Dibujo" aria-orientation={dock.horizontal?'horizontal':'vertical'}>{tools.map(([name,Icon,label,key])=>name==='rectangle'
-        ? <button key={name} title="Rectángulo (clic de nuevo o clic derecho para otras formas)" aria-label="Formas" aria-expanded={panel==='shapes'&&!closing} aria-pressed={isShape(feedback.tool)} disabled={feedback.busy}
-            onClick={e=>{ if(!isShape(feedback.tool)){ void send({action:'tool',value:shape}); } else { void openPanel('shapes',e.currentTarget); } }}
-            onContextMenu={e=>{ e.preventDefault(); void openPanel('shapes',e.currentTarget); }}><ShapeIcon size={15} strokeWidth={1.75}/></button>
-        : name==='text'
-        ? <button key={name} title="Texto (T · clic de nuevo para tipografía)" aria-label={label} aria-expanded={panel==='fonts'&&!closing} aria-pressed={feedback.tool==='text'} disabled={feedback.busy}
-            onClick={e=>{ if(feedback.tool!=='text'){ void send({action:'tool',value:'text'}); } else { void openPanel('fonts',e.currentTarget); } }}
-            onContextMenu={e=>{ e.preventDefault(); void openPanel('fonts',e.currentTarget); }}><Icon size={15} strokeWidth={1.75}/></button>
-        : <button key={name} title={`${label} (${key})`} aria-label={label} aria-pressed={feedback.tool===name} disabled={feedback.busy} onClick={()=>void send({action:'tool',value:name})}><Icon size={15} strokeWidth={1.75}/></button>)}</div>
-      <div className="capture-line-history" role="group" aria-label="Historial"><button title={`Deshacer (${commandKey}+Z)`} aria-label="Deshacer" disabled={!feedback.canUndo||feedback.busy} onClick={()=>void send({action:'undo'})}><Undo2 size={15} strokeWidth={1.75}/></button><button title={`Rehacer (${commandKey}+Y o ${commandKey}+Shift+Z)`} aria-label="Rehacer" disabled={!feedback.canRedo||feedback.busy} onClick={()=>void send({action:'redo'})}><Redo2 size={15} strokeWidth={1.75}/></button></div>
-      <div className="capture-line-style"><button aria-label="Elegir color" title="Color del trazo" aria-expanded={panel==='color'&&!closing} onClick={e=>void openPanel('color',e.currentTarget)}><i className="capture-line-swatch" style={{background:feedback.color}}/></button><button title="Grosor del trazo" aria-label="Grosor" aria-expanded={panel==='width'&&!closing} onClick={e=>void openPanel('width',e.currentTarget)}><i className="capture-line-width-dot" style={{width:4+feedback.width,height:4+feedback.width}}/></button><button title="Más herramientas" aria-label="Más herramientas" aria-expanded={panel==='more'&&!closing} onClick={e=>void openPanel('more',e.currentTarget)}><MoreHorizontal size={15} strokeWidth={1.75}/></button></div>
-    </>}
-    <div className="capture-tool-header capture-orientation">{dock.rotate()}<button aria-label={compact?'Expandir herramientas':'Contraer herramientas'} title={compact?'Expandir herramientas':'Contraer herramientas'} onClick={()=>void toggleCompact()}>{compact?<ChevronRight size={17}/>:<ChevronLeft size={17}/>}</button></div>
-    {dock.sizing('herramientas')}
+  const paused=videoStatus.phase==='paused';
+  const vLabel=videoStatus.phase==='starting'?'Iniciando…':paused?'En pausa':videoStatus.phase==='pausing'?'Pausando…':videoStatus.phase==='resuming'?'Reanudando…':videoStatus.phase==='saving'?'Preparando…':'Grabando';
+  const vTime=videoStatus.phase==='starting'?'…':`${Math.floor(videoStatus.seconds/60).toString().padStart(2,'0')}:${Math.floor(videoStatus.seconds%60).toString().padStart(2,'0')}`;
+  const activeVideo=['recording','paused'].includes(videoStatus.phase);
+  const archTop = context.kind === 'video' ? (
+    <>
+      <span className="arch-video-time" data-paused={paused} data-vertical={vertical} title={vLabel}>
+        <i /><output aria-label="Tiempo grabado">{vTime}</output>
+      </span>
+      <button disabled={videoBusy||!activeVideo} aria-label={paused?'Reanudar video':'Pausar video'} title={paused?'Reanudar':'Pausar'} onClick={()=>void runVideo('screen_pause')}>
+        <span className="t-icon-swap" data-state={paused?'b':'a'}>
+          <span className="t-icon" data-icon="a"><CaptureIcon set="duotone" name="pause" size={15}/></span>
+          <span className="t-icon" data-icon="b"><CaptureIcon set="duotone" name="play" size={15}/></span>
+        </span>
+      </button>
+      <button className="arch-stop-btn" disabled={videoBusy||!activeVideo} aria-label="Detener video" title="Parar y guardar video" onClick={()=>void runVideo('screen_stop')}>
+        <CaptureIcon set="duotone" name="stop" size={11}/>
+      </button>
+      <button disabled={videoBusy||['saving','cancelling'].includes(videoStatus.phase)} aria-label="Regrabar video" title="Reiniciar / Regrabar" onClick={()=>void runVideo('screen_restart')}>
+        <CaptureIcon set="duotone" name="restart" size={15}/>
+      </button>
+      <button disabled={videoBusy||!activeVideo} aria-label="Capturar imagen del video" title="Capturar foto" onClick={()=>void runVideo('screen_video_snapshot')}>
+        <CaptureIcon set="duotone" name="camera" size={15}/>
+      </button>
+      <button disabled={videoBusy||['saving','cancelling'].includes(videoStatus.phase)} aria-label="Cancelar video" title="Cancelar y descartar" onClick={()=>void runVideo('screen_cancel')}>
+        <CaptureIcon set="duotone" name="close" size={15}/>
+      </button>
+    </>
+  ) : (
+    <button className="arch-copy-btn" data-copied={copied} data-vertical={vertical} disabled={feedback.busy} title={`Copiar (${commandKey}+C)`} onClick={()=>void copyNow()}>
+      <span className="t-icon-swap" data-state={copied?'b':'a'}>
+        <span className="t-icon" data-icon="a"><CaptureIcon set="duotone" name="copy" size={14}/></span>
+        <span className="t-icon" data-icon="b"><CaptureIcon set="duotone" name="check" size={14}/></span>
+      </span>
+      {!vertical && <span>{copied ? 'Copiado' : 'Copiar'}</span>}
+    </button>
+  );
+  const archBottom = (
+    <>
+      {dock.grip('herramientas')}
+      {tools.map(([name, iconName, label, key]) => name === 'rectangle' ? (
+        <button key={name} title="Rectángulo (clic de nuevo o clic derecho para otras formas)" aria-label="Formas" aria-expanded={panel==='shapes'&&!closing} aria-pressed={isShape(feedback.tool)} disabled={feedback.busy}
+          onClick={e=>{ if(!isShape(feedback.tool)){ void send({action:'tool',value:shape}); } else { void openPanel('shapes',e.currentTarget); } }}
+          onContextMenu={e=>{ e.preventDefault(); void openPanel('shapes',e.currentTarget); }}>
+          <CaptureIcon set="duotone" name="rectangle" size={16}/>
+        </button>
+      ) : name === 'text' ? (
+        <button key={name} title="Texto (T · clic de nuevo para tipografía)" aria-label={label} aria-expanded={panel==='fonts'&&!closing} aria-pressed={feedback.tool==='text'} disabled={feedback.busy}
+          onClick={e=>{ if(feedback.tool!=='text'){ void send({action:'tool',value:'text'}); } else { void openPanel('fonts',e.currentTarget); } }}
+          onContextMenu={e=>{ e.preventDefault(); void openPanel('fonts',e.currentTarget); }}>
+          <CaptureIcon set="duotone" name="text" size={16}/>
+        </button>
+      ) : (
+        <button key={name} title={`${label} (${key})`} aria-label={label} aria-pressed={feedback.tool===name} disabled={feedback.busy} onClick={()=>void send({action:'tool',value:name})}>
+          <CaptureIcon set="duotone" name={iconName} size={16}/>
+        </button>
+      ))}
+      <button title={`Deshacer (${commandKey}+Z)`} aria-label="Deshacer" disabled={!feedback.canUndo||feedback.busy} onClick={()=>void send({action:'undo'})}>
+        <CaptureIcon set="duotone" name="undo" size={15}/>
+      </button>
+      <button aria-label="Elegir color" title="Color del trazo" aria-expanded={panel==='color'&&!closing} onClick={e=>void openPanel('color',e.currentTarget)}>
+        <i className="capture-line-swatch" style={{background:feedback.color}}/>
+      </button>
+      <button title="Grosor del trazo" aria-label="Grosor" aria-expanded={panel==='width'&&!closing} onClick={e=>void openPanel('width',e.currentTarget)}>
+        <i className="capture-line-width-dot" style={{width:4+feedback.width,height:4+feedback.width}}/>
+      </button>
+      <button title="Más herramientas" aria-label="Más herramientas" aria-expanded={panel==='more'&&!closing} onClick={e=>void openPanel('more',e.currentTarget)}>
+        <MoreHorizontal size={15}/>
+      </button>
+      {dock.rotate()}
+    </>
+  );
+  return <><div className="capture-dock-origin" data-settled={dock.settled} style={{left:layout.railX,top:layout.railY}}>
+    <ArchDock dockRef={dockElement} vertical={vertical} zoom={dock.zoom} ariaLabel="Herramientas de captura" top={archTop} bottom={archBottom}/>
     {notice}
-  </div></div>{panel&&<div ref={panelElement} className={`capture-line-panel t-dropdown ${closing?'is-closing':'is-open'}`} style={{left:layout.menuX,top:layout.menuY}} data-origin="top-center" role="dialog" aria-label={panel==='shapes'?'Formas':panel==='color'?'Color del trazo':panel==='width'?'Grosor':'Más herramientas'}>
+    {videoStatus.error&&<div className="capture-error" role="alert">{videoStatus.error}</div>}
+  </div>{panel&&<div ref={panelElement} className={`capture-line-panel t-dropdown ${closing?'is-closing':'is-open'}`} style={{left:layout.menuX,top:layout.menuY}} data-origin="top-center" role="dialog" aria-label={panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='color'?'Color del trazo':panel==='width'?'Grosor':'Más herramientas'}>
     {panel==='more'&&dock.reset()}
     {panel==='color'?<div className="palette-dialog"><PaletteContents title="Color del trazo" value={{base:'black',hex:feedback.color}} onChange={value=>void send({action:'color',value:selectionHex(value)})} close={closePanel}/></div>:<><div className="capture-panel-heading">{panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='width'?'Grosor':'Más herramientas'}<button title="Cerrar panel" aria-label="Cerrar panel" onClick={closePanel}><X size={15}/></button></div>
-    {panel==='shapes'?<div className="capture-shapes">{shapes.map(([name,Icon,label])=><button key={name} aria-label={label} aria-pressed={feedback.tool===name} onClick={()=>{setShape(name);void choose(name);}}><Icon size={22}/><span>{label==='Círculo / elipse'?'Elipse':label}</span></button>)}</div>:panel==='fonts'?<div className="capture-menu-actions">{TEXT_FONTS.map(f=><button key={f.id} aria-pressed={feedback.font===f.id} style={{fontFamily:f.family,fontWeight:f.weight}} onClick={()=>{void send({action:'font',value:f.id});closePanel();}}>{f.label}<span style={{marginLeft:'auto',opacity:.55,fontSize:11}}>Aa</span></button>)}</div>:panel==='width'?<div className="capture-stroke-options">{([[2,'Fino'],[3,'Normal'],[5,'Medio'],[8,'Grueso']] as const).map(([width,label])=><button key={width} aria-label={`Grosor ${label.toLowerCase()}`} aria-pressed={feedback.width===width} onClick={()=>void send({action:'width',value:String(width)})}><i style={{height:width}}/>{width} px</button>)}</div>:<div className="capture-menu-actions">{([['delete',X,'Eliminar selección',!feedback.count],['clear',Trash2,'Borrar todas las marcas',!feedback.count]] as const).map(([action,Icon,label,disabled])=><button key={action} disabled={disabled||feedback.busy} onClick={()=>void send({action})}><Icon size={16}/>{label}</button>)}</div>}</>}
+    {panel==='shapes'?<div className="capture-shapes">{shapes.map(([name,Icon,label])=><button key={name} aria-label={label} aria-pressed={feedback.tool===name} onClick={()=>{setShape(name);void choose(name);}}>{name==='rectangle'?<CaptureIcon set="duotone" name="rectangle" size={22}/>:<Icon size={22}/>}<span>{label==='Círculo / elipse'?'Elipse':label}</span></button>)}</div>:panel==='fonts'?<div className="capture-menu-actions">{TEXT_FONTS.map(f=><button key={f.id} aria-pressed={feedback.font===f.id} style={{fontFamily:f.family,fontWeight:f.weight}} onClick={()=>{void send({action:'font',value:f.id});closePanel();}}>{f.label}<span style={{marginLeft:'auto',opacity:.55,fontSize:11}}>Aa</span></button>)}</div>:panel==='width'?<div className="capture-stroke-options">{([[2,'Fino'],[3,'Normal'],[5,'Medio'],[8,'Grueso']] as const).map(([width,label])=><button key={width} aria-label={`Grosor ${label.toLowerCase()}`} aria-pressed={feedback.width===width} onClick={()=>void send({action:'width',value:String(width)})}><i style={{height:width}}/>{width} px</button>)}</div>:<div className="capture-menu-actions">{([['delete',X,'Eliminar selección',!feedback.count],['clear',Trash2,'Borrar todas las marcas',!feedback.count]] as const).map(([action,Icon,label,disabled])=><button key={action} disabled={disabled||feedback.busy} onClick={()=>void send({action})}><Icon size={16}/>{label}</button>)}</div>}</>}
   </div>}</>;
 }

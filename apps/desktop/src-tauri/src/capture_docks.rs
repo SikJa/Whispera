@@ -15,7 +15,7 @@ pub struct Dock {
     #[serde(skip)] pub drag_origin: Option<(i32, i32)>,
 }
 impl Default for Dock {
-    fn default() -> Self { Self { zoom: 1., compact: false, horizontal: false, anchor: None, size: None, drag_origin: None } }
+    fn default() -> Self { Self { zoom: 1., compact: false, horizontal: true, anchor: None, size: None, drag_origin: None } }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]

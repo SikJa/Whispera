@@ -16,9 +16,21 @@ import {visiblePoll} from './visible-poll';
 
 type State = { phase: string; seconds: number; error: string; text: string; muted: boolean; progress: string };
 const labels: Record<string, string> = { idle: 'Listo', recording: 'Grabando', paused: 'En pausa', processing: 'Transcribiendo', ready: 'Audio guardado', done: 'Transcripción lista', error: 'Revisar audio' };
+const RECORDER_SETTINGS_CACHE = 'whispera.recorder.settings.v1';
+function readCachedSettings(): Settings | undefined {
+  try {
+    const raw = localStorage.getItem(RECORDER_SETTINGS_CACHE);
+    return raw ? (JSON.parse(raw) as Settings) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function cacheSettings(value: Settings) {
+  try { localStorage.setItem(RECORDER_SETTINGS_CACHE, JSON.stringify(value)); } catch {}
+}
 export default function FloatingRecorder() {
   const [state, setState] = useState<State>({ phase: 'idle', seconds: 0, error: '', text: '', muted: false, progress: '' });
-  const [settings, setSettings] = useState<Settings>();
+  const [settings, setSettings] = useState<Settings | undefined>(readCachedSettings);
   const [step, setStep] = useState(0);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -54,7 +66,7 @@ export default function FloatingRecorder() {
     async function poll() {
       try {
         if (native) { const value = await invoke<State>('recording_state'); if (!disposed) setState(previous=>shallowEqual(previous,value)?previous:value); }
-        if (Date.now() - refreshed > 1500) { const value = await readSettings(); if (!disposed) setSettings(previous=>shallowEqual(previous,value)?previous:value); refreshed = Date.now(); }
+        if (Date.now() - refreshed > 1500) { const value = await readSettings(); if (!disposed) { cacheSettings(value); setSettings(previous=>shallowEqual(previous,value)?previous:value); } refreshed = Date.now(); }
       } catch (e) { if (!disposed) setError(String(e)); }
     }
     const stop=visiblePoll(poll,250);
@@ -83,13 +95,14 @@ export default function FloatingRecorder() {
     if (!native || e.button !== 0 || (e.target as Element).closest('button, a, input')) return;
     e.preventDefault(); void getCurrentWindow().startDragging().catch(e => setError(String(e)));
   }
-  const color = settings?.dictationArtwork==='metallic'?(settings.metallicColor??'#ffffff'):(settings?.color??'#9024DC');
+  if (!settings) return null;
+  const color = settings.dictationArtwork==='metallic'?(settings.metallicColor??'#ffffff'):(settings.color??'#1c1c1e');
   const visual = recording ? 'hover' : state.phase === 'processing' ? (step % 2 ? 'open' : 'rest') : 'rest';
   const time = `${Math.floor(state.seconds / 60).toString().padStart(2, '0')}:${Math.floor(state.seconds % 60).toString().padStart(2, '0')}`;
-  return <main className="floating-recorder" data-phase={state.phase} aria-label="Grabadora flotante" style={{ transform: `scale(${scale})`, transformOrigin: 'top left', '--folder-color': color, '--folder-ink': contrastInk(color), '--metallic-ink':(settings?.metallicOriginal??true)?'#f4f4f6':contrastInk(color) } as CSSProperties}>
-    <MotionConfig reducedMotion="user"><div className="float-rig" data-artwork={settings?.dictationArtwork??'original'} onMouseDown={drag}>
-      {settings?.dictationArtwork==='realistic'?<RealisticFolder color={settings?.artworkColors?.realistic} time={time} mode={recording?'listening':state.phase==='processing'?'transcribing':state.phase==='done'?'complete':'idle'} fallback={<ControlledFolder color="black" customColor={color} visualState={visual} recordingStep={recording ? step : undefined} pattern={settings?.pattern ?? 'wave'} size="md" />}/>:settings?.dictationArtwork==='metallic'?<IndicatorArtwork kind="folder" original={settings.metallicOriginal??true} color={color} active={state.phase==='recording'||state.phase==='processing'}/>:<ControlledFolder color="black" customColor={color} visualState={visual} recordingStep={recording ? step : undefined} pattern={settings?.pattern ?? 'wave'} size="md" />}
-      <FolderControls color="black" customColor={color} open={open} placement={settings?.placement ?? 'right'} muted={state.muted} paused={state.phase === 'paused'} onMute={() => void run('recording_action', { action: 'mute' })} onPause={() => void run('recording_action', { action: 'pause' })} onStop={() => void run('recording_action', { action: 'stop' })} />
+  return <main className="floating-recorder" data-phase={state.phase} aria-label="Grabadora flotante" style={{ transform: `scale(${scale})`, transformOrigin: 'top left', '--folder-color': color, '--folder-ink': contrastInk(color), '--metallic-ink':(settings.metallicOriginal??true)?'#f4f4f6':contrastInk(color) } as CSSProperties}>
+    <MotionConfig reducedMotion="user"><div className="float-rig" data-artwork={settings.dictationArtwork??'original'} onMouseDown={drag}>
+      {settings.dictationArtwork==='realistic'?<RealisticFolder color={settings.artworkColors?.realistic} time={time} mode={recording?'listening':state.phase==='processing'?'transcribing':state.phase==='done'?'complete':'idle'} fallback={<ControlledFolder color="black" customColor={color} visualState={visual} recordingStep={recording ? step : undefined} pattern={settings.pattern ?? 'wave'} size="md" />}/>:settings.dictationArtwork==='metallic'?<IndicatorArtwork kind="folder" original={settings.metallicOriginal??true} color={color} active={state.phase==='recording'||state.phase==='processing'}/>:<ControlledFolder color="black" customColor={color} visualState={visual} recordingStep={recording ? step : undefined} pattern={settings.pattern ?? 'wave'} size="md" />}
+      <FolderControls color="black" customColor={color} open={open} placement={settings.placement ?? 'right'} muted={state.muted} paused={state.phase === 'paused'} onMute={() => void run('recording_action', { action: 'mute' })} onPause={() => void run('recording_action', { action: 'pause' })} onStop={() => void run('recording_action', { action: 'stop' })} />
       <div className="float-readout"><span role="status" title={state.progress || labels[state.phase]}><i data-phase={state.phase} />{labels[state.phase]}</span><output aria-label="Tiempo grabado">{time}</output></div>
       <div className="float-actions">
         {!recording && state.phase !== 'processing' && <button aria-label="Grabar" title="Grabar" disabled={busy || !native} onClick={() => run('recording_action', { action: 'start' })}><Mic /></button>}

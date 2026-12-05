@@ -4,7 +4,7 @@ import { PaletteContents } from './PalettePanel';
 import { selectionHex } from './palette';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { listenCapture as listen } from './capture-events';
-import { Circle, Triangle, Diamond, Hexagon, Star, MoreHorizontal, Trash2, X } from 'lucide-react';
+import { Circle, Triangle, Diamond, Hexagon, Star, MoreHorizontal, Trash2, X, Minus, Maximize2 } from 'lucide-react';
 import { CaptureIcon, type CaptureIconName } from './capture-icons';
 import ArchDock from './ArchDock';
 import { blurredTile, bounds, commit, constrained, emptyHistory, fontSpec, hitTest, isShape, paint, redo, TEXT_FONTS, undo, type FontId, type Shape, type History, type Mark, type Point, type Tool } from './screen-annotations';
@@ -385,7 +385,8 @@ function Toolbar({ context }: { context:Context }) {
   const dockElement=useRef<HTMLDivElement>(null);
   const dock=useCaptureDock(context.id,dockElement,setError,async()=>{clearTimeout(timer.current);++epoch.current;setPanel(undefined);setClosing(false);setLayout({railX:4,railY:4,menuX:58,menuY:4});await invoke('screen_tools_panel',{id:context.id,open:false,compact:dock.compact,anchor:0,panelHeight:100});});
   const compact=dock.compact;
-  const vertical=!dock.horizontal;
+  const edge=dock.edge??'bottom';
+  const vertical=edge==='left'||edge==='right';
   const [shape,setShape]=useState<Shape>('rectangle');
   const [panel,setPanel]=useState<'shapes'|'fonts'|'color'|'width'|'more'>();
   const [closing,setClosing]=useState(false);
@@ -431,6 +432,14 @@ function Toolbar({ context }: { context:Context }) {
     observer.observe(element);return()=>observer.disconnect();
   },[panel,closing,compact,context.id]);
   const choose=async(value:Tool)=>{closePanel();await send({action:'tool',value});};
+  const toggleCompact=async()=>{
+    try {
+      clearTimeout(timer.current);++epoch.current;setPanel(undefined);setClosing(false);
+      if(!compact&&context.kind==='video')await send({action:'tool',value:'pointer'});
+      await dock.change({compact:!compact});
+      setLayout({railX:4,railY:4,menuX:58,menuY:4});
+    }catch(e){setError(String(e));}
+  };
   const paused=videoStatus.phase==='paused';
   const vLabel=videoStatus.phase==='starting'?'Iniciando…':paused?'En pausa':videoStatus.phase==='pausing'?'Pausando…':videoStatus.phase==='resuming'?'Reanudando…':videoStatus.phase==='saving'?'Preparando…':'Grabando';
   const vTime=videoStatus.phase==='starting'?'…':`${Math.floor(videoStatus.seconds/60).toString().padStart(2,'0')}:${Math.floor(videoStatus.seconds%60).toString().padStart(2,'0')}`;
@@ -500,11 +509,46 @@ function Toolbar({ context }: { context:Context }) {
       <button title="Más herramientas" aria-label="Más herramientas" aria-expanded={panel==='more'&&!closing} onClick={e=>void openPanel('more',e.currentTarget)}>
         <MoreHorizontal size={15}/>
       </button>
-      {dock.rotate()}
+      <button title="Minimizar barra de herramientas" aria-label="Minimizar barra de herramientas" onClick={()=>void toggleCompact()}>
+        <Minus size={14}/>
+      </button>
     </>
   );
   return <><div className="capture-dock-origin" data-settled={dock.settled} style={{left:layout.railX,top:layout.railY}}>
-    <ArchDock dockRef={dockElement} vertical={vertical} zoom={dock.zoom} ariaLabel="Herramientas de captura" top={archTop} bottom={archBottom}/>
+    {compact ? (
+      <div ref={dockElement} className="arch-dock arch-dock-mini" data-vertical={vertical} style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties} aria-label="Herramientas minimizadas">
+        {dock.grip('barra minimizada')}
+        {context.kind === 'video' ? (
+          <>
+            <span className="arch-video-time" data-paused={paused} data-vertical={vertical} title={vLabel}>
+              <i /><output aria-label="Tiempo grabado">{vTime}</output>
+            </span>
+            <button disabled={videoBusy||!activeVideo} aria-label={paused?'Reanudar video':'Pausar video'} title={paused?'Reanudar':'Pausar'} onClick={()=>void runVideo('screen_pause')}>
+              <span className="t-icon-swap" data-state={paused?'b':'a'}>
+                <span className="t-icon" data-icon="a"><CaptureIcon set="duotone" name="pause" size={15}/></span>
+                <span className="t-icon" data-icon="b"><CaptureIcon set="duotone" name="play" size={15}/></span>
+              </span>
+            </button>
+            <button className="arch-stop-btn" disabled={videoBusy||!activeVideo} aria-label="Detener video" title="Parar y guardar video" onClick={()=>void runVideo('screen_stop')}>
+              <CaptureIcon set="duotone" name="stop" size={11}/>
+            </button>
+          </>
+        ) : (
+          <button className="arch-copy-btn" data-copied={copied} data-vertical={vertical} disabled={feedback.busy} title={`Copiar (${commandKey}+C)`} onClick={()=>void copyNow()}>
+            <span className="t-icon-swap" data-state={copied?'b':'a'}>
+              <span className="t-icon" data-icon="a"><CaptureIcon set="duotone" name="copy" size={14}/></span>
+              <span className="t-icon" data-icon="b"><CaptureIcon set="duotone" name="check" size={14}/></span>
+            </span>
+            {!vertical && <span>{copied ? 'Copiado' : 'Copiar'}</span>}
+          </button>
+        )}
+        <button title="Mostrar herramientas" aria-label="Mostrar herramientas" onClick={()=>void toggleCompact()}>
+          <Maximize2 size={13}/>
+        </button>
+      </div>
+    ) : (
+      <ArchDock dockRef={dockElement} edge={edge} zoom={dock.zoom} ariaLabel="Herramientas de captura" top={archTop} bottom={archBottom}/>
+    )}
     {notice}
     {videoStatus.error&&<div className="capture-error" role="alert">{videoStatus.error}</div>}
   </div>{panel&&<div ref={panelElement} className={`capture-line-panel t-dropdown ${closing?'is-closing':'is-open'}`} style={{left:layout.menuX,top:layout.menuY}} data-origin="top-center" role="dialog" aria-label={panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='color'?'Color del trazo':panel==='width'?'Grosor':'Más herramientas'}>

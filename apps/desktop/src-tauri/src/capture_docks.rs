@@ -58,6 +58,28 @@ pub fn pin(dock: &mut Dock, bounds: Region, monitor: Region) {
         y: (bounds.y - monitor.y - 4).max(0) as f64 / monitor.height.saturating_sub(bounds.height + 8).max(1) as f64,
     });
 }
+/// Detects which monitor edge the dock is closest to (in logical pixels) so the
+/// unified ArchDock adapts its orientation and mirrored arch automatically.
+pub fn edge(bounds: Region, monitor: Region, scale: f64) -> &'static str {
+    let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
+    let left = (bounds.x - monitor.x).max(0) as f64 / scale;
+    let right = ((monitor.x + monitor.width as i32) - (bounds.x + bounds.width as i32)).max(0) as f64 / scale;
+    let top = (bounds.y - monitor.y).max(0) as f64 / scale;
+    let bottom = ((monitor.y + monitor.height as i32) - (bounds.y + bounds.height as i32)).max(0) as f64 / scale;
+    let nearest = left.min(right).min(top).min(bottom);
+    if nearest > 160. {
+        return "bottom";
+    }
+    if left <= right && left <= top && left <= bottom {
+        "left"
+    } else if right <= top && right <= bottom {
+        "right"
+    } else if top <= bottom {
+        "top"
+    } else {
+        "bottom"
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -85,5 +107,14 @@ mod tests {
         assert_eq!(docks.hud.zoom, 1.5); assert!(!docks.hud.compact);
         let saved = serde_json::to_string(&docks).unwrap();
         assert!(!saved.contains("drag_origin") && !saved.contains("size"));
+    }
+    #[test]
+    fn edge_detection_picks_nearest_monitor_edge() {
+        let mon = Region { x: 0, y: 0, width: 1920, height: 1080, ..Default::default() };
+        assert_eq!(edge(Region { x: 16, y: 400, width: 80, height: 320, ..mon }, mon, 1.), "left");
+        assert_eq!(edge(Region { x: 1820, y: 400, width: 80, height: 320, ..mon }, mon, 1.), "right");
+        assert_eq!(edge(Region { x: 700, y: 16, width: 400, height: 76, ..mon }, mon, 1.), "top");
+        assert_eq!(edge(Region { x: 700, y: 980, width: 400, height: 76, ..mon }, mon, 1.), "bottom");
+        assert_eq!(edge(Region { x: 760, y: 500, width: 400, height: 76, ..mon }, mon, 1.), "bottom");
     }
 }

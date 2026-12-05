@@ -1,14 +1,17 @@
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import type { DockEdge } from './CaptureDock';
 
 /**
- * Single continuous sculpted silhouette ("arco / oreja"):
- * - Horizontal: raised top arch seamlessly joined with concave fillets into a wider bottom tools bar.
- * - Vertical: side arch ("oreja") seamlessly joined with concave fillets into a tall vertical tools bar.
+ * Adaptive 4-sided sculpted silhouette ("arco / oreja"):
+ * - edge="bottom": Horizontal, tools on bottom, arch protruding UP.
+ * - edge="top":    Horizontal mirrored vertically, tools on top, arch protruding DOWN.
+ * - edge="left":   Vertical, tools on left, ear protruding RIGHT.
+ * - edge="right":  Vertical mirrored horizontally, tools on right, ear protruding LEFT.
  */
 export default function ArchDock({
   top,
   bottom,
-  vertical = false,
+  edge = 'bottom',
   zoom = 1,
   dockRef,
   className = '',
@@ -17,7 +20,7 @@ export default function ArchDock({
 }: {
   top: ReactNode;
   bottom: ReactNode;
-  vertical?: boolean;
+  edge?: DockEdge;
   zoom?: number;
   dockRef?: RefObject<HTMLDivElement | null>;
   className?: string;
@@ -27,6 +30,7 @@ export default function ArchDock({
   const gradId = 'arch-glass-' + useId().replace(/:/g, '');
   const topRef = useRef<HTMLDivElement>(null);
   const botRef = useRef<HTMLDivElement>(null);
+  const vertical = edge === 'left' || edge === 'right';
   const [dims, setDims] = useState({ tw: 180, th: 36, bw: 420, bh: 44 });
 
   useLayoutEffect(() => {
@@ -49,7 +53,7 @@ export default function ArchDock({
     if (topRef.current) ro.observe(topRef.current);
     if (botRef.current) ro.observe(botRef.current);
     return () => ro.disconnect();
-  }, [vertical]);
+  }, [edge]);
 
   const { tw, th, bw, bh } = dims;
   const p = 1;
@@ -57,14 +61,12 @@ export default function ArchDock({
   let H: number;
   let d: string;
 
-  if (!vertical) {
+  if (edge === 'bottom') {
     W = Math.max(bw, tw + 44);
     H = th + bh;
     const x0 = (W - tw) / 2;
     const x1 = x0 + tw;
-    const rTop = 14;
-    const rFillet = 13;
-    const rBot = 15;
+    const rTop = 13, rFillet = 12, rBot = 14;
     d = [
       `M ${x0 + rTop} ${p}`,
       `L ${x1 - rTop} ${p}`,
@@ -85,14 +87,40 @@ export default function ArchDock({
       `Q ${x0} ${p} ${x0 + rTop} ${p}`,
       'Z',
     ].join(' ');
-  } else {
+  } else if (edge === 'top') {
+    // Horizontal mirrored vertically: tools bar on top (0..bh), arch hanging DOWN (bh..H)
+    W = Math.max(bw, tw + 44);
+    H = bh + th;
+    const x0 = (W - tw) / 2;
+    const x1 = x0 + tw;
+    const rMain = 14, rFillet = 12, rArch = 13;
+    d = [
+      `M ${rMain} ${p}`,
+      `L ${W - rMain} ${p}`,
+      `Q ${W - p} ${p} ${W - p} ${rMain}`,
+      `L ${W - p} ${bh - rMain}`,
+      `Q ${W - p} ${bh} ${W - rMain} ${bh}`,
+      `L ${x1 + rFillet} ${bh}`,
+      `Q ${x1} ${bh} ${x1} ${bh + rFillet}`,
+      `L ${x1} ${H - rArch}`,
+      `Q ${x1} ${H - p} ${x1 - rArch} ${H - p}`,
+      `L ${x0 + rArch} ${H - p}`,
+      `Q ${x0} ${H - p} ${x0} ${H - rArch}`,
+      `L ${x0} ${bh + rFillet}`,
+      `Q ${x0} ${bh} ${x0 - rFillet} ${bh}`,
+      `L ${rMain} ${bh}`,
+      `Q ${p} ${bh} ${p} ${bh - rMain}`,
+      `L ${p} ${rMain}`,
+      `Q ${p} ${p} ${rMain} ${p}`,
+      'Z',
+    ].join(' ');
+  } else if (edge === 'left') {
+    // Vertical: tools bar on left (0..bw), ear protruding RIGHT (bw..W)
     W = bw + tw;
     H = Math.max(bh, th + 48);
     const y0 = (H - th) / 2;
     const y1 = y0 + th;
-    const rSide = 12;
-    const rFillet = 11;
-    const rMain = 14;
+    const rSide = 12, rFillet = 11, rMain = 14;
     d = [
       `M ${rMain} ${p}`,
       `L ${bw - rMain} ${p}`,
@@ -113,13 +141,59 @@ export default function ArchDock({
       `Q ${p} ${p} ${rMain} ${p}`,
       'Z',
     ].join(' ');
+  } else {
+    // edge === 'right' — Vertical mirrored horizontally: ear protruding LEFT (0..tw), tools bar on right (tw..W)
+    W = tw + bw;
+    H = Math.max(bh, th + 48);
+    const y0 = (H - th) / 2;
+    const y1 = y0 + th;
+    const rSide = 12, rFillet = 11, rMain = 14;
+    d = [
+      `M ${tw + rMain} ${p}`,
+      `L ${W - rMain} ${p}`,
+      `Q ${W - p} ${p} ${W - p} ${rMain}`,
+      `L ${W - p} ${H - rMain}`,
+      `Q ${W - p} ${H - p} ${W - rMain} ${H - p}`,
+      `L ${tw + rMain} ${H - p}`,
+      `Q ${tw} ${H - p} ${tw} ${H - rMain}`,
+      `L ${tw} ${y1 + rFillet}`,
+      `Q ${tw} ${y1} ${tw - rFillet} ${y1}`,
+      `L ${rSide} ${y1}`,
+      `Q ${p} ${y1} ${p} ${y1 - rSide}`,
+      `L ${p} ${y0 + rSide}`,
+      `Q ${p} ${y0} ${rSide} ${y0}`,
+      `L ${tw - rFillet} ${y0}`,
+      `Q ${tw} ${y0} ${tw} ${y0 - rFillet}`,
+      `L ${tw} ${rMain}`,
+      `Q ${tw} ${p} ${tw + rMain} ${p}`,
+      'Z',
+    ].join(' ');
   }
+
+  const archPosStyle: CSSProperties =
+    edge === 'bottom'
+      ? { position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)', display: 'inline-flex', alignItems: 'center', gap: 4, padding: '5px 9px 3px', whiteSpace: 'nowrap' }
+      : edge === 'top'
+        ? { position: 'absolute', bottom: 0, left: '50%', transform: 'translateX(-50%)', display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 9px 5px', whiteSpace: 'nowrap' }
+        : edge === 'left'
+          ? { position: 'absolute', right: 0, top: '50%', transform: 'translateY(-50%)', display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 4, padding: '8px 6px 8px 3px', whiteSpace: 'nowrap' }
+          : { position: 'absolute', left: 0, top: '50%', transform: 'translateY(-50%)', display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 4, padding: '8px 3px 8px 6px', whiteSpace: 'nowrap' };
+
+  const barPosStyle: CSSProperties =
+    edge === 'bottom'
+      ? { position: 'absolute', bottom: 0, left: '50%', transform: 'translateX(-50%)', display: 'inline-flex', alignItems: 'center', gap: 2, padding: '5px 7px', whiteSpace: 'nowrap' }
+      : edge === 'top'
+        ? { position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)', display: 'inline-flex', alignItems: 'center', gap: 2, padding: '5px 7px', whiteSpace: 'nowrap' }
+        : edge === 'left'
+          ? { position: 'absolute', left: 0, top: '50%', transform: 'translateY(-50%)', display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '7px 5px', whiteSpace: 'nowrap' }
+          : { position: 'absolute', right: 0, top: '50%', transform: 'translateY(-50%)', display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '7px 5px', whiteSpace: 'nowrap' };
 
   return (
     <div
       ref={dockRef}
       className={`arch-dock ${className}`}
       aria-label={ariaLabel}
+      data-edge={edge}
       data-vertical={vertical}
       style={{ position: 'relative', width: W, height: H, zoom, '--dock-zoom': zoom, userSelect: 'none', ...style } as CSSProperties}
     >
@@ -148,69 +222,11 @@ export default function ArchDock({
         />
       </svg>
 
-      <div
-        ref={topRef}
-        className="arch-dock-top"
-        style={
-          !vertical
-            ? {
-                position: 'absolute',
-                top: 0,
-                left: '50%',
-                transform: 'translateX(-50%)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                padding: '5px 9px 3px',
-                whiteSpace: 'nowrap',
-              }
-            : {
-                position: 'absolute',
-                right: 0,
-                top: '50%',
-                transform: 'translateY(-50%)',
-                display: 'inline-flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 4,
-                padding: '9px 6px 9px 3px',
-                whiteSpace: 'nowrap',
-              }
-        }
-      >
+      <div ref={topRef} className="arch-dock-top" style={archPosStyle}>
         {top}
       </div>
 
-      <div
-        ref={botRef}
-        className="arch-dock-bottom"
-        style={
-          !vertical
-            ? {
-                position: 'absolute',
-                bottom: 0,
-                left: '50%',
-                transform: 'translateX(-50%)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 2,
-                padding: '5px 7px',
-                whiteSpace: 'nowrap',
-              }
-            : {
-                position: 'absolute',
-                left: 0,
-                top: '50%',
-                transform: 'translateY(-50%)',
-                display: 'inline-flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 2,
-                padding: '7px 5px',
-                whiteSpace: 'nowrap',
-              }
-        }
-      >
+      <div ref={botRef} className="arch-dock-bottom" style={barPosStyle}>
         {bottom}
       </div>
     </div>

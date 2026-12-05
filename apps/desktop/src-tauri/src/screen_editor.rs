@@ -838,7 +838,8 @@ pub async fn screen_overlay_customize(app:tauri::AppHandle,window:tauri::Webview
             let mut prefs=store.get::<crate::capture_docks::Docks>("capture_dock_preferences").unwrap_or_default();
             *prefs.get_mut(tools)=saved.clone();store.put("capture_dock_preferences",&prefs)?;
         }
-        Ok(serde_json::json!({"zoom":saved.zoom,"compact":saved.compact,"horizontal":saved.horizontal}))
+        let edge = crate::capture_docks::edge(bounds, monitor, ctx.scale);
+        Ok(serde_json::json!({"zoom":saved.zoom,"compact":saved.compact,"horizontal":saved.horizontal,"edge":edge}))
     }).await.map_err(|e|e.to_string())?
 }
 

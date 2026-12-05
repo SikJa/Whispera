@@ -512,3 +512,25 @@
   background: #ffd60a;
   animation: none;
 }
+
+/* Minimized compact pill when toolbar is collapsed */
+.arch-dock-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 6px;
+  border-radius: 13px;
+  background: linear-gradient(180deg, rgba(32, 32, 40, 0.92), rgba(18, 18, 24, 0.94));
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  white-space: nowrap;
+}
+.arch-dock-mini[data-vertical="true"] {
+  flex-direction: column;
+  padding: 6px 4px;
+}
+.arch-dock-mini button {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}

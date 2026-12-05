@@ -54,6 +54,7 @@ tauri = { version = "2", features = ["test"] }
 minisign-verify = "0.2.5"
 
 [profile.release]
-lto = "thin"
-codegen-units = 1
+opt-level = 3
+codegen-units = 16
+incremental = true
 strip = "symbols"

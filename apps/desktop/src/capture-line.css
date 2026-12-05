@@ -9,11 +9,11 @@
   --icon-swap-blur: 2px;
   --icon-swap-start-scale: .3;
   --icon-swap-ease: cubic-bezier(.22, 1, .36, 1);
-  --dock-glass-bg: rgba(20, 20, 26, 0.44);
-  --dock-glass-panel: rgba(24, 24, 30, 0.72);
+  --dock-glass-bg: rgba(20, 20, 26, 0.88);
+  --dock-glass-panel: rgba(22, 22, 28, 0.94);
   --dock-glass-border: rgba(255, 255, 255, 0.18);
-  --dock-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(255, 255, 255, 0.05);
-  --dock-shadow: 0 14px 36px -10px rgba(0, 0, 0, 0.55);
+  --dock-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+  --dock-shadow: 0 2px 6px rgba(0, 0, 0, 0.32);
   --dock-radius: 14px;
   --dock-btn-radius: 10px;
   --dock-ink: #f5f5f7;
@@ -38,7 +38,7 @@
   transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
 }
 .capture-toolbar.capture-line:hover {
-  background: rgba(24, 24, 32, 0.52);
+  background: rgba(24, 24, 32, 0.92);
   border-color: rgba(255, 255, 255, 0.24);
 }
 .capture-line button {
@@ -256,7 +256,7 @@
 }
 .capture-line-hud .capture-dock-origin > .capture-hud-controls:hover,
 .capture-dock-origin > .capture-image-actions:hover {
-  background: rgba(24, 24, 32, 0.52);
+  background: rgba(24, 24, 32, 0.92);
   border-color: rgba(255, 255, 255, 0.24);
 }
 .capture-line-hud .capture-dock-origin > .capture-hud-controls button,
@@ -303,18 +303,33 @@
 }
 
 /* Minimal Copy action with spring confirmation animation */
+.capture-dock-origin > .capture-image-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: max-content;
+  min-height: 38px;
+  padding: 4px;
+  box-sizing: border-box;
+  white-space: nowrap;
+}
 .capture-dock-origin > .capture-image-actions button.capture-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: auto;
-  height: 28px;
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 14px;
   gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
   border-radius: var(--dock-btn-radius);
-  background: rgba(255, 255, 255, 0.90);
+  background: rgba(255, 255, 255, 0.94);
   color: #141416;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
 }
 .capture-dock-origin > .capture-image-actions button.capture-copy:hover:not(:disabled) {
   background: #ffffff;

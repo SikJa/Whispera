@@ -95,12 +95,11 @@ export default function FloatingRecorder() {
     if (!native || e.button !== 0 || (e.target as Element).closest('button, a, input')) return;
     e.preventDefault(); void getCurrentWindow().startDragging().catch(e => setError(String(e)));
   }
-  if (!settings) return null;
-  const color = settings.dictationArtwork==='metallic'?(settings.metallicColor??'#ffffff'):(settings.color??'#1c1c1e');
+  const color = settings ? (settings.dictationArtwork==='metallic'?(settings.metallicColor??'#ffffff'):(settings.color??'#1c1c1e')) : '#1c1c1e';
   const visual = recording ? 'hover' : state.phase === 'processing' ? (step % 2 ? 'open' : 'rest') : 'rest';
   const time = `${Math.floor(state.seconds / 60).toString().padStart(2, '0')}:${Math.floor(state.seconds % 60).toString().padStart(2, '0')}`;
-  return <main className="floating-recorder" data-phase={state.phase} aria-label="Grabadora flotante" style={{ transform: `scale(${scale})`, transformOrigin: 'top left', '--folder-color': color, '--folder-ink': contrastInk(color), '--metallic-ink':(settings.metallicOriginal??true)?'#f4f4f6':contrastInk(color) } as CSSProperties}>
-    <MotionConfig reducedMotion="user"><div className="float-rig" data-artwork={settings.dictationArtwork??'original'} onMouseDown={drag}>
+  return <main className="floating-recorder" data-phase={state.phase} aria-label="Grabadora flotante" style={{ transform: `scale(${scale})`, transformOrigin: 'top left', '--folder-color': color, '--folder-ink': contrastInk(color), '--metallic-ink':(settings?.metallicOriginal??true)?'#f4f4f6':contrastInk(color) } as CSSProperties}>
+    {settings && <MotionConfig reducedMotion="user"><div className="float-rig" data-artwork={settings.dictationArtwork??'original'} onMouseDown={drag}>
       {settings.dictationArtwork==='realistic'?<RealisticFolder color={settings.artworkColors?.realistic} time={time} mode={recording?'listening':state.phase==='processing'?'transcribing':state.phase==='done'?'complete':'idle'} fallback={<ControlledFolder color="black" customColor={color} visualState={visual} recordingStep={recording ? step : undefined} pattern={settings.pattern ?? 'wave'} size="md" />}/>:settings.dictationArtwork==='metallic'?<IndicatorArtwork kind="folder" original={settings.metallicOriginal??true} color={color} active={state.phase==='recording'||state.phase==='processing'}/>:<ControlledFolder color="black" customColor={color} visualState={visual} recordingStep={recording ? step : undefined} pattern={settings.pattern ?? 'wave'} size="md" />}
       <FolderControls color="black" customColor={color} open={open} placement={settings.placement ?? 'right'} muted={state.muted} paused={state.phase === 'paused'} onMute={() => void run('recording_action', { action: 'mute' })} onPause={() => void run('recording_action', { action: 'pause' })} onStop={() => void run('recording_action', { action: 'stop' })} />
       <div className="float-readout"><span role="status" title={state.progress || labels[state.phase]}><i data-phase={state.phase} />{labels[state.phase]}</span><output aria-label="Tiempo grabado">{time}</output></div>
@@ -109,6 +108,6 @@ export default function FloatingRecorder() {
         {state.phase === 'done' && <button aria-label="Copiar transcripción" title={copied ? 'Copiado' : 'Copiar transcripción'} onClick={async () => { if (await run('copy_recording')) setCopied(true); }}>{copied ? <Check /> : <Copy />}</button>}
       </div>
       {(error || state.error) && <button className="float-error" role="alert" title={error || state.error} onClick={() => run('open_recording_details')}><AlertCircle size={14} /><span>{error || state.error}</span></button>}
-    </div></MotionConfig>
+    </div></MotionConfig>}
   </main>;
 }

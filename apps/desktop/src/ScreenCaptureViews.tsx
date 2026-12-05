@@ -187,7 +187,7 @@ export function ScreenSelection({kind='video',frameColor='#ffffff',snapshot,onPr
         </div>
       )}
     </CaptureFrame>}
-    {countdown === null && <div className="screen-selection-help" data-dragging={!!(rect && (rect.width > 5 || rect.height > 5))} role="status">
+    {countdown === null && (kind==='image' || busy || !!error || !!(rect && (rect.width > 5 || rect.height > 5)) || monitors.length === 0) && <div className="screen-selection-help" data-dragging={!!(rect && (rect.width > 5 || rect.height > 5))} role="status">
       <span>{busy ? 'Preparando…' : error || (kind==='image'?'Arrastrá para capturar':'Arrastrá para área')}</span>
       <kbd>{commandKey}+A</kbd>
       <kbd>Esc</kbd>

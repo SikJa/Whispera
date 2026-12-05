@@ -30,16 +30,40 @@ export default function ArchDock({
   const gradId = 'arch-glass-' + useId().replace(/:/g, '');
   const topRef = useRef<HTMLDivElement>(null);
   const botRef = useRef<HTMLDivElement>(null);
+  const foldRef = useRef<HTMLDivElement>(null);
   const prevEdge = useRef<DockEdge>(edge);
-  const [foldKey, setFoldKey] = useState(0);
   const vertical = edge === 'left' || edge === 'right';
   const [dims, setDims] = useState({ tw: 180, th: 36, bw: 420, bh: 44 });
 
   useLayoutEffect(() => {
-    if (prevEdge.current !== edge) {
-      prevEdge.current = edge;
-      setFoldKey(k => k + 1);
-    }
+    if (prevEdge.current === edge) return;
+    prevEdge.current = edge;
+    const el = foldRef.current;
+    if (!el || typeof el.animate !== 'function') return;
+    const fromTransform =
+      edge === 'bottom'
+        ? 'perspective(700px) rotateX(-24deg) scale(0.92, 0.86)'
+        : edge === 'top'
+          ? 'perspective(700px) rotateX(24deg) scale(0.92, 0.86)'
+          : edge === 'left'
+            ? 'perspective(700px) rotateY(24deg) scale(0.86, 0.92)'
+            : 'perspective(700px) rotateY(-24deg) scale(0.86, 0.92)';
+    const origin =
+      edge === 'bottom'
+        ? '50% 100%'
+        : edge === 'top'
+          ? '50% 0%'
+          : edge === 'left'
+            ? '0% 50%'
+            : '100% 50%';
+    el.style.transformOrigin = origin;
+    el.animate(
+      [
+        { transform: fromTransform, opacity: 0.72 },
+        { transform: 'perspective(700px) rotateX(0deg) rotateY(0deg) scale(1, 1)', opacity: 1 },
+      ],
+      { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+    );
   }, [edge]);
 
   useLayoutEffect(() => {
@@ -200,44 +224,49 @@ export default function ArchDock({
   return (
     <div
       ref={dockRef}
-      key={foldKey}
-      className={`arch-dock ${foldKey > 0 ? 'arch-dock-fold' : ''} ${className}`}
+      className={`arch-dock ${className}`}
       aria-label={ariaLabel}
       data-edge={edge}
       data-vertical={vertical}
       style={{ position: 'relative', width: W, height: H, zoom, '--dock-zoom': zoom, userSelect: 'none', ...style } as CSSProperties}
     >
-      <svg
-        width={W}
-        height={H}
-        viewBox={`0 0 ${W} ${H}`}
-        style={{
-          position: 'absolute',
-          inset: 0,
-          filter: 'drop-shadow(0 2px 5px rgba(0, 0, 0, 0.36))',
-          pointerEvents: 'none',
-        }}
+      <div
+        ref={foldRef}
+        data-edge={edge}
+        style={{ position: 'relative', width: W, height: H }}
       >
-        <defs>
-          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--arch-fill-top, rgba(22, 22, 24, 0.96))" />
-            <stop offset="100%" stopColor="var(--arch-fill-bot, rgba(16, 16, 18, 0.98))" />
-          </linearGradient>
-        </defs>
-        <path
-          d={d}
-          fill={`url(#${gradId})`}
-          stroke="var(--arch-stroke, rgba(255, 255, 255, 0.13))"
-          strokeWidth="1.2"
-        />
-      </svg>
+        <svg
+          width={W}
+          height={H}
+          viewBox={`0 0 ${W} ${H}`}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            filter: 'drop-shadow(0 2px 5px rgba(0, 0, 0, 0.36))',
+            pointerEvents: 'none',
+          }}
+        >
+          <defs>
+            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--arch-fill-top, rgba(22, 22, 24, 0.96))" />
+              <stop offset="100%" stopColor="var(--arch-fill-bot, rgba(16, 16, 18, 0.98))" />
+            </linearGradient>
+          </defs>
+          <path
+            d={d}
+            fill={`url(#${gradId})`}
+            stroke="var(--arch-stroke, rgba(255, 255, 255, 0.13))"
+            strokeWidth="1.2"
+          />
+        </svg>
 
-      <div ref={topRef} className="arch-dock-top" style={archPosStyle}>
-        {top}
-      </div>
+        <div ref={topRef} className="arch-dock-top" style={archPosStyle}>
+          {top}
+        </div>
 
-      <div ref={botRef} className="arch-dock-bottom" style={barPosStyle}>
-        {bottom}
+        <div ref={botRef} className="arch-dock-bottom" style={barPosStyle}>
+          {bottom}
+        </div>
       </div>
     </div>
   );

@@ -193,7 +193,7 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
 .capture-hud-esc kbd { padding:1px 6px; border-radius:5px; background:#ffffff1f; font:inherit; font-size:11px; }
 @keyframes capture-hud-esc-in { from { opacity:0; transform:translateX(-4px); } }
 @media(prefers-reduced-motion:reduce){ .capture-hud-esc { animation:none; } }
-/* Monitor picker: centered Liquid Glass with clear Principal / Secundario labels */
+/* Monitor picker: Opción A — symmetrical Carbon Matte cards */
 .monitor-picker {
   pointer-events: none;
   position: absolute;
@@ -203,96 +203,119 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
   z-index: 3;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  padding: 16px 18px 18px;
+  gap: 10px;
+  width: min(440px, calc(100vw - 40px));
+  padding: 12px;
   color: #f5f5f7;
-  border: 1px solid rgba(255, 255, 255, 0.20);
-  border-radius: 20px;
-  background: rgba(18, 18, 24, 0.88);
-  backdrop-filter: blur(28px) saturate(185%);
-  -webkit-backdrop-filter: blur(28px) saturate(185%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 22px 56px rgba(0, 0, 0, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 18px;
+  background: rgba(22, 22, 24, 0.96);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 22px 56px rgba(0, 0, 0, 0.56);
   font-family: "Instrument Sans Variable", "Segoe UI", sans-serif;
-  animation: monitor-in .2s cubic-bezier(.22, 1, .36, 1);
-}
-.monitor-picker-title {
-  font-size: 13px;
-  font-weight: 550;
-  color: rgba(245, 245, 247, 0.86);
-  letter-spacing: -0.01em;
+  animation: monitor-in 180ms cubic-bezier(.22, 1, .36, 1);
+  box-sizing: border-box;
 }
 @keyframes monitor-in {
-  from { opacity: 0; transform: translate(-50%, calc(-50% + 6px)) scale(.96); }
+  from { opacity: 0; transform: translate(-50%, calc(-50% + 6px)) scale(.97); }
 }
-.monitor-map { position: relative; flex-shrink: 0; }
+.monitor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.monitor-grid[data-count="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
 .monitor-tile {
-  position: absolute;
+  pointer-events: auto;
+  position: relative;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  padding: 8px 6px;
-  overflow: hidden;
-  color: inherit;
-  font: inherit;
-  text-align: center;
-  cursor: pointer;
-  border: 1.5px solid rgba(255, 255, 255, 0.20);
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 14px;
   border-radius: 13px;
-  background: rgba(255, 255, 255, 0.10);
-  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
-}
-.monitor-label {
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
   color: #f5f5f7;
-  max-width: 100%;
+  font: inherit;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.04);
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
 }
-.monitor-tile[data-narrow="true"] .monitor-label {
-  font-size: 11px;
-}
-.monitor-res {
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  color: rgba(235, 235, 245, 0.62);
-}
-.monitor-tile[data-narrow="true"] .monitor-res {
-  font-size: 9.5px;
+.monitor-tile[data-current="true"] {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.065);
 }
 .monitor-tile:hover,
 .monitor-tile:focus-visible {
   outline: none;
   border-color: #0a84ff;
-  background: rgba(10, 132, 255, 0.22);
-  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.18);
+  background: rgba(10, 132, 255, 0.16);
+  box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.16);
+  transform: translateY(-1px);
 }
-.monitor-tile:active { transform: scale(.97); }
-.monitor-tile[data-current="true"] { border-color: rgba(255, 255, 255, 0.38); }
-.monitor-number {
-  position: absolute;
-  top: 7px;
-  left: 8px;
-  font-size: 11px;
-  font-weight: 650;
+.monitor-tile:hover .monitor-tile-icon,
+.monitor-tile:focus-visible .monitor-tile-icon {
+  color: #64b5ff;
+}
+.monitor-tile:active {
+  transform: scale(.98);
+}
+.monitor-tile:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.monitor-tile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.monitor-tile-icon {
+  color: rgba(240, 240, 248, 0.78);
+  transition: color 140ms ease;
+}
+.monitor-key {
+  font-size: 10.5px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: rgba(245, 245, 247, 0.72);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.09);
+  color: rgba(240, 240, 248, 0.78);
 }
-.monitor-current-dot {
-  position: absolute;
-  top: 9px;
-  right: 9px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #0a84ff;
-  box-shadow: 0 0 7px rgba(10, 132, 255, 0.9);
+.monitor-tile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.monitor-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #f5f5f7;
+}
+.monitor-res {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(235, 235, 245, 0.56);
+}
+.monitor-picker-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 2px 4px 0;
+  font-size: 11.5px;
+  color: rgba(235, 235, 245, 0.52);
+}
+.monitor-picker-foot kbd {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.09);
+  color: #e4e4e7;
+  font: 600 10.5px/1.2 inherit;
 }
 @media (prefers-reduced-motion:reduce) {.monitor-picker{animation:none;}}
-/* The card never blocks dragging an area; only the screen tiles take clicks. */
-.monitor-tile {pointer-events:auto;}
 
 /* Fast 3-2-1 countdown (1.5s total) inspired by Syka Recorder */
 .screen-countdown-backdrop {

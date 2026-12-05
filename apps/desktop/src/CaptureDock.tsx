@@ -28,7 +28,7 @@ export function useCaptureDock(id:string,element:RefObject<HTMLElement|null>,onE
       applyView(value);
       await frame();await frame();
       const target=element.current,zoom=value?.zoom??1;
-      if(live.current&&target)await request('size',{width:target.offsetWidth+8/zoom,height:target.offsetHeight+8/zoom});
+      if(live.current&&target&&target.offsetWidth>=32&&target.offsetHeight>=24)await request('size',{width:target.offsetWidth+8/zoom,height:target.offsetHeight+8/zoom});
     }).catch(e=>onError(String(e))).finally(()=>{clearTimeout(fallback);reveal();});
     return()=>{live.current=false;clearTimeout(fallback);};
   },[id]);
@@ -36,6 +36,7 @@ export function useCaptureDock(id:string,element:RefObject<HTMLElement|null>,onE
     const target=element.current;if(!target)return;
     let timer:ReturnType<typeof setTimeout>|undefined,previous='',stopped=false;
     const measure=()=>{
+      if(target.offsetWidth<32||target.offsetHeight<24)return;
       const width=target.offsetWidth+8/view.zoom,height=target.offsetHeight+8/view.zoom,key=`${width}:${height}:${view.zoom}`;
       if(key===previous)return;previous=key;
       if(!stopped)void request('size',{width,height}).catch(e=>onError(String(e)));
@@ -60,6 +61,7 @@ export function useCaptureDock(id:string,element:RefObject<HTMLElement|null>,onE
   const grip=(label:string)=><button className="capture-dock-grip" aria-label={`Mover ${label}`} title="Arrastrá a cualquier borde para adaptar · Doble clic para restablecer" onPointerDown={start} onPointerMove={move} onPointerUp={()=>void finish()} onPointerCancel={()=>void finish(true)} onLostPointerCapture={()=>void finish()} onDoubleClick={()=>void request('reset').then(applyView).catch(e=>onError(String(e)))} onKeyDown={e=>{const delta=({ArrowLeft:[-10,0],ArrowRight:[10,0],ArrowUp:[0,-10],ArrowDown:[0,10]} as Record<string,number[]>)[e.key];if(delta){e.preventDefault();void request('nudge',{x:delta[0],y:delta[1]}).then(applyView).catch(e=>onError(String(e)));}}}><GripVertical size={15}/></button>;
   const sizing=(label:string)=><span className="capture-dock-sizing" aria-label={`Tamaño de ${label}`}><button aria-label={`Reducir ${label}`} title={`Reducir (${Math.round(view.zoom*100)} %)`} disabled={view.zoom<=.75} onClick={()=>void change({zoom:Math.max(.75,Math.round((view.zoom-.1)*100)/100)})}><Minus size={13}/></button><button aria-label={`Ampliar ${label}`} title={`Ampliar (${Math.round(view.zoom*100)} %)`} disabled={view.zoom>=1.5} onClick={()=>void change({zoom:Math.min(1.5,Math.round((view.zoom+.1)*100)/100)})}><Plus size={13}/></button></span>;
   const rotate=()=> <button aria-label={view.horizontal?'Orientar herramientas verticalmente':'Orientar herramientas horizontalmente'} title={view.horizontal?'Barra vertical':'Barra horizontal'} onClick={()=>void (async()=>{await beforeDrag?.();await change({horizontal:!view.horizontal});})()}><RotateCw size={15}/></button>;
-  const reset=()=> <button aria-label="Restablecer posición de herramientas" title="Restablecer posición" onClick={()=>void (async()=>{await beforeDrag?.();const value=await request('reset');applyView(value);})().catch(e=>onError(String(e)))}><LocateFixed size={15}/></button>;
-  return {...view,settled,change,grip,sizing,rotate,reset};
+  const resetPosition=()=>void (async()=>{await beforeDrag?.();const value=await request('reset');applyView(value);})().catch(e=>onError(String(e)));
+  const reset=()=> <button aria-label="Restablecer posición de herramientas" title="Restablecer posición" onClick={resetPosition}><LocateFixed size={15}/></button>;
+  return {...view,settled,change,grip,sizing,rotate,reset,resetPosition};
 }

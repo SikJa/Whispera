@@ -358,11 +358,16 @@ fn place_controls(
 }
 fn measured_tool_bounds(region:Region,monitor:Region,scale:f64,dock:&crate::capture_docks::Dock,compact:bool)->Region {
     let mut automatic=tool_bounds(region,monitor,scale,dock.compact||compact);
-    if dock.horizontal && dock.size.is_none(){std::mem::swap(&mut automatic.width,&mut automatic.height);}
+    if dock.size.is_none() {
+        let w = pixels(if dock.compact || compact { 210. } else { 468. }, scale);
+        let h = pixels(if dock.compact || compact { 44. } else { 86. }, scale);
+        automatic.width = w.min(monitor.width.saturating_sub(16).max(1));
+        automatic.height = h.min(monitor.height.saturating_sub(16).max(1));
+    }
     let mut result=crate::capture_docks::placed(automatic,monitor,dock,scale);
     if dock.anchor.is_none(){
-        result=external_dock(region,monitor,result.width,result.height,pixels(10.,scale) as i32,!dock.horizontal,None);
-        if dock.horizontal && intersection(region,monitor)==monitor.width as u64*monitor.height as u64 {result.y=monitor.y+pixels(10.,scale) as i32;}
+        result=external_dock(region,monitor,result.width,result.height,pixels(10.,scale) as i32,false,None);
+        if intersection(region,monitor)==monitor.width as u64*monitor.height as u64 {result.y=monitor.y+monitor.height as i32-result.height as i32-pixels(16.,scale) as i32;}
     }
     result
 }
@@ -1241,10 +1246,8 @@ mod tests {
                     assert!(result.x>=monitor.x&&result.y>=monitor.y);
                     assert!(result.x+result.width as i32<=monitor.x+monitor.width as i32);
                     assert!(result.y+result.height as i32<=monitor.y+monitor.height as i32);
-                    if horizontal {
-                        assert_eq!(result.y,monitor.y+pixels(10.,scale) as i32);
-                        assert!((result.x+result.width as i32/2-(monitor.x+960)).abs()<=1);
-                    }else{assert!((result.y+result.height as i32/2-(monitor.y+540)).abs()<=1);}
+                    assert_eq!(result.y,monitor.y+monitor.height as i32-result.height as i32-pixels(16.,scale) as i32);
+                    assert!((result.x+result.width as i32/2-(monitor.x+960)).abs()<=1);
                 }
             }
         }

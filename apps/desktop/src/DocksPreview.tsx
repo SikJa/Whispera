@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { GripVertical, Maximize2, Minus, MoreHorizontal } from 'lucide-react';
+import { GripVertical, Maximize2, Minus, Monitor, MoreHorizontal, Smartphone } from 'lucide-react';
 import { CaptureIcon, ICON_SETS, WHISPERA_ICONS, type CaptureIconName, type IconSetId } from './capture-icons';
 import ArchDock from './ArchDock';
 import type { DockEdge } from './CaptureDock';
@@ -127,6 +127,10 @@ const BACKDROPS: readonly { id: BackdropId; name: string; bg: string; isLight: b
 const swatchColors = ['#ff453a', '#ffd60a', '#30d158', '#0a84ff', '#ffffff'];
 
 export default function DocksPreview() {
+  const [studioTab, setStudioTab] = useState<'monitor' | 'dock'>('monitor');
+  const [monitorVariant, setMonitorVariant] = useState<'pill' | 'cards' | 'direct'>('cards');
+  const [hoveredMonitor, setHoveredMonitor] = useState<number | null>(null);
+  const [pickedMonitorMsg, setPickedMonitorMsg] = useState('');
   const [baseSet, setBaseSet] = useState<IconSetId>('craft-bold');
   const [customIcons, setCustomIcons] = useState<Partial<Record<CaptureIconName, IconSetId>>>(WHISPERA_ICONS);
   const [surfaceId, setSurfaceId] = useState<SurfaceId>('carbon');
@@ -421,45 +425,267 @@ export default function DocksPreview() {
       <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h1 style={{ margin: 0, fontSize: 19, fontWeight: 600, letterSpacing: '-0.02em' }}>
-            Laboratorio · ArchDock, Fondos e Íconos
+            {studioTab === 'monitor' ? 'Selector de monitor · 3 propuestas Carbon Matte' : 'Laboratorio · ArchDock, Fondos e Íconos'}
           </h1>
           <p style={{ margin: '3px 0 0', fontSize: 12.5, color: 'rgba(235,235,245,0.58)' }}>
-            Arrastrá la barra desde el grip a los 4 bordes del monitor, probá minimizar, cambiá el material de la tarjeta y combiná íconos uno por uno.
+            {studioTab === 'monitor'
+              ? 'Elegí cuál de los 3 diseños te gusta más para reemplazar el selector de pantalla actual.'
+              : 'Arrastrá la barra desde el grip a los 4 bordes del monitor, probá minimizar, cambiá el material y combiná íconos.'}
           </p>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           <button
-            onClick={() => setMode('video')}
+            onClick={() => setStudioTab('monitor')}
             style={{
               padding: '6px 12px', borderRadius: 9, cursor: 'pointer', fontSize: 12, fontWeight: 550,
-              border: mode === 'video' ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
-              background: mode === 'video' ? 'rgba(10,132,255,0.2)' : 'rgba(255,255,255,0.04)', color: '#fff',
+              border: studioTab === 'monitor' ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
+              background: studioTab === 'monitor' ? 'rgba(10,132,255,0.22)' : 'rgba(255,255,255,0.04)', color: '#fff',
             }}
           >
-            Modo Video
+            Selector de monitor (3 diseños)
           </button>
           <button
-            onClick={() => setMode('image')}
+            onClick={() => setStudioTab('dock')}
             style={{
               padding: '6px 12px', borderRadius: 9, cursor: 'pointer', fontSize: 12, fontWeight: 550,
-              border: mode === 'image' ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
-              background: mode === 'image' ? 'rgba(10,132,255,0.2)' : 'rgba(255,255,255,0.04)', color: '#fff',
+              border: studioTab === 'dock' ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
+              background: studioTab === 'dock' ? 'rgba(10,132,255,0.22)' : 'rgba(255,255,255,0.04)', color: '#fff',
             }}
           >
-            Modo Captura
-          </button>
-          <button
-            onClick={() => setMinimized(m => !m)}
-            style={{
-              padding: '6px 12px', borderRadius: 9, cursor: 'pointer', fontSize: 12, fontWeight: 550,
-              border: '1px solid rgba(255,255,255,0.14)',
-              background: 'rgba(255,255,255,0.06)', color: '#fff',
-            }}
-          >
-            {minimized ? 'Expandir barra' : 'Minimizar barra'}
+            ArchDock e íconos
           </button>
         </div>
       </header>
+
+      {studioTab === 'monitor' ? (
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
+            {([
+              ['cards', 'Opción A · Tarjetas simétricas', 'Dos tarjetas limpias del mismo alto (horizontal + vertical con ícono, sin rectángulos deformados)'],
+              ['pill', 'Opción B · Píldora rápida', 'Una sola barra horizontal ultra-compacta de 44 px de alto: 1 clic y arrancás'],
+              ['direct', 'Opción C · Directo en pantalla', 'Sin modal en el medio: píldora arriba con borde azul en toda la pantalla (estilo Syka)'],
+            ] as const).map(([id, title, desc]) => (
+              <button
+                key={id}
+                onClick={() => { setMonitorVariant(id); setPickedMonitorMsg(''); }}
+                style={{
+                  padding: '12px 14px', borderRadius: 13, textAlign: 'left', cursor: 'pointer',
+                  border: monitorVariant === id ? '1.5px solid #0a84ff' : '1px solid rgba(255,255,255,0.11)',
+                  background: monitorVariant === id ? 'rgba(10,132,255,0.14)' : 'rgba(255,255,255,0.03)',
+                  color: '#f5f5f7',
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 600 }}>{title}</div>
+                <div style={{ fontSize: 11.5, color: 'rgba(235,235,245,0.58)', marginTop: 4, lineHeight: 1.4 }}>{desc}</div>
+              </button>
+            ))}
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <span style={{ fontSize: 12, color: 'rgba(235,235,245,0.68)' }}>
+              {pickedMonitorMsg || 'Pasá el mouse y hacé clic en un monitor para probar la interacción.'}
+            </span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {BACKDROPS.map(b => (
+                <button
+                  key={b.id}
+                  onClick={() => setBackdropId(b.id)}
+                  style={{
+                    padding: '4px 9px', borderRadius: 8, cursor: 'pointer', fontSize: 11,
+                    border: backdropId === b.id ? '1px solid rgba(255,255,255,0.45)' : '1px solid rgba(255,255,255,0.12)',
+                    background: backdropId === b.id ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.04)', color: '#fff',
+                  }}
+                >
+                  {b.name}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Simulated monitor screen */}
+          <div style={{
+            position: 'relative',
+            height: 430,
+            borderRadius: 18,
+            overflow: 'hidden',
+            background: backdrop.bg,
+            border: monitorVariant === 'direct' && hoveredMonitor === 0 ? '2px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
+            boxShadow: monitorVariant === 'direct' && hoveredMonitor === 0 ? 'inset 0 0 0 999px rgba(10,132,255,0.07)' : undefined,
+            transition: 'border-color 180ms ease, box-shadow 180ms ease',
+            display: 'flex',
+            alignItems: monitorVariant === 'direct' ? 'flex-start' : 'center',
+            justifyContent: 'center',
+            padding: monitorVariant === 'direct' ? '28px 20px' : '24px',
+          }}>
+            {monitorVariant === 'cards' && (
+              <div style={{
+                padding: 12,
+                borderRadius: 18,
+                background: '#161618',
+                border: '1px solid rgba(255,255,255,0.13)',
+                boxShadow: '0 22px 56px rgba(0,0,0,0.52)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                width: 'min(430px, 100%)',
+              }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  {[
+                    { idx: 0, title: 'Monitor Principal', res: '2560 × 1440', orient: 'Horizontal', Icon: Monitor, current: true },
+                    { idx: 1, title: 'Monitor Secundario', res: '1080 × 1920', orient: 'Vertical', Icon: Smartphone, current: false },
+                  ].map(m => {
+                    const hot = hoveredMonitor === m.idx;
+                    return (
+                      <button
+                        key={m.idx}
+                        onMouseEnter={() => setHoveredMonitor(m.idx)}
+                        onMouseLeave={() => setHoveredMonitor(null)}
+                        onClick={() => setPickedMonitorMsg(`Seleccionado: ${m.title} (${m.res}) → arranca contador 3·2·1`)}
+                        style={{
+                          position: 'relative',
+                          padding: '16px 14px',
+                          borderRadius: 13,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          border: hot ? '1.5px solid #0a84ff' : '1px solid rgba(255,255,255,0.10)',
+                          background: hot ? 'rgba(10,132,255,0.16)' : 'rgba(255,255,255,0.04)',
+                          color: '#f5f5f7',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 10,
+                          transition: 'background-color 150ms ease, border-color 150ms ease, transform 140ms ease',
+                          transform: hot ? 'translateY(-1px)' : 'none',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <m.Icon size={20} strokeWidth={1.7} style={{ color: hot ? '#64b5ff' : 'rgba(240,240,248,0.78)' }} />
+                          <span style={{
+                            fontSize: 10.5, fontWeight: 600, padding: '2px 7px', borderRadius: 6,
+                            background: 'rgba(255,255,255,0.09)', color: 'rgba(240,240,248,0.75)',
+                          }}>
+                            {m.idx + 1}
+                          </span>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 13.5, fontWeight: 600 }}>{m.title}</div>
+                          <div style={{ fontSize: 11.5, color: 'rgba(235,235,245,0.55)', marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
+                            {m.res} · {m.orient}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '2px 4px 0', fontSize: 11.5, color: 'rgba(235,235,245,0.52)' }}>
+                  <span>O arrastrá en cualquier parte para área libre</span>
+                  <span><kbd style={{ padding: '1px 6px', borderRadius: 5, background: 'rgba(255,255,255,0.09)', color: '#e4e4e7' }}>Esc</kbd></span>
+                </div>
+              </div>
+            )}
+
+            {monitorVariant === 'pill' && (
+              <div style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: 5,
+                borderRadius: 15,
+                background: '#161618',
+                border: '1px solid rgba(255,255,255,0.14)',
+                boxShadow: '0 20px 50px rgba(0,0,0,0.52)',
+              }}>
+                {[
+                  { idx: 0, title: 'Monitor Principal', res: '2560×1440', Icon: Monitor },
+                  { idx: 1, title: 'Monitor Secundario', res: '1080×1920', Icon: Smartphone },
+                ].map(m => {
+                  const hot = hoveredMonitor === m.idx;
+                  return (
+                    <button
+                      key={m.idx}
+                      onMouseEnter={() => setHoveredMonitor(m.idx)}
+                      onMouseLeave={() => setHoveredMonitor(null)}
+                      onClick={() => setPickedMonitorMsg(`Seleccionado: ${m.title} → arranca contador 3·2·1`)}
+                      style={{
+                        display: 'inline-flex', alignItems: 'center', gap: 9,
+                        padding: '9px 14px', borderRadius: 11, border: 0, cursor: 'pointer',
+                        background: hot ? 'rgba(10,132,255,0.22)' : 'rgba(255,255,255,0.04)',
+                        color: '#f5f5f7', transition: 'background-color 140ms ease',
+                      }}
+                    >
+                      <m.Icon size={16} style={{ color: hot ? '#64b5ff' : 'rgba(240,240,248,0.72)' }} />
+                      <span style={{ fontSize: 13, fontWeight: 600 }}>{m.title}</span>
+                      <span style={{ fontSize: 11, color: 'rgba(235,235,245,0.5)', fontVariantNumeric: 'tabular-nums' }}>{m.res}</span>
+                    </button>
+                  );
+                })}
+                <span style={{ padding: '0 10px', fontSize: 11.5, color: 'rgba(235,235,245,0.48)' }}>o arrastrá área</span>
+              </div>
+            )}
+
+            {monitorVariant === 'direct' && (
+              <div style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 10,
+                padding: '7px 8px 7px 14px',
+                borderRadius: 14,
+                background: '#161618',
+                border: '1px solid rgba(255,255,255,0.14)',
+                boxShadow: '0 16px 40px rgba(0,0,0,0.48)',
+              }}>
+                <Monitor size={15} style={{ color: '#64b5ff' }} />
+                <span style={{ fontSize: 13, fontWeight: 600 }}>Monitor Principal</span>
+                <span style={{ fontSize: 11.5, color: 'rgba(235,235,245,0.5)', fontVariantNumeric: 'tabular-nums' }}>2560 × 1440</span>
+                <button
+                  onMouseEnter={() => setHoveredMonitor(0)}
+                  onMouseLeave={() => setHoveredMonitor(null)}
+                  onClick={() => setPickedMonitorMsg('Grabando Monitor Principal completo → contador 3·2·1')}
+                  style={{
+                    padding: '6px 12px', borderRadius: 9, border: 0, cursor: 'pointer',
+                    background: '#0a84ff', color: '#fff', fontSize: 12, fontWeight: 600,
+                  }}
+                >
+                  Grabar esta pantalla
+                </button>
+                <span style={{ fontSize: 11.5, color: 'rgba(235,235,245,0.5)', paddingRight: 6 }}>o arrastrá un área</span>
+              </div>
+            )}
+          </div>
+        </section>
+      ) : (
+        <>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              onClick={() => setMode('video')}
+              style={{
+                padding: '6px 12px', borderRadius: 9, cursor: 'pointer', fontSize: 12, fontWeight: 550,
+                border: mode === 'video' ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
+                background: mode === 'video' ? 'rgba(10,132,255,0.2)' : 'rgba(255,255,255,0.04)', color: '#fff',
+              }}
+            >
+              Modo Video
+            </button>
+            <button
+              onClick={() => setMode('image')}
+              style={{
+                padding: '6px 12px', borderRadius: 9, cursor: 'pointer', fontSize: 12, fontWeight: 550,
+                border: mode === 'image' ? '1px solid #0a84ff' : '1px solid rgba(255,255,255,0.12)',
+                background: mode === 'image' ? 'rgba(10,132,255,0.2)' : 'rgba(255,255,255,0.04)', color: '#fff',
+              }}
+            >
+              Modo Captura
+            </button>
+            <button
+              onClick={() => setMinimized(m => !m)}
+              style={{
+                padding: '6px 12px', borderRadius: 9, cursor: 'pointer', fontSize: 12, fontWeight: 550,
+                border: '1px solid rgba(255,255,255,0.14)',
+                background: 'rgba(255,255,255,0.06)', color: '#fff',
+              }}
+            >
+              {minimized ? 'Expandir barra' : 'Minimizar barra'}
+            </button>
+          </div>
 
       {/* Live Monitor Sandbox */}
       <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -691,6 +917,8 @@ export default function DocksPreview() {
           ))}
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 }

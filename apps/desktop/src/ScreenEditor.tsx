@@ -276,6 +276,7 @@ function Ink({ context }: { context: Context }) {
         if (e.button !== 0 || busy) return;
         const p = point(e);
         if (tool === 'text') {
+          e.preventDefault();
           if (text) { commitText(); return; }
           setText({ point: p, value: '' });
           return;
@@ -502,7 +503,7 @@ function Toolbar({ context }: { context:Context }) {
       </button>
     </>
   ) : (
-    <button className="arch-copy-btn" data-copied={copied} data-vertical={vertical} disabled={feedback.busy} title={`Copiar (${commandKey}+C)`} onClick={()=>void copyNow()}>
+    <button className="arch-copy-btn" aria-label="Copiar" data-copied={copied} data-vertical={vertical} disabled={feedback.busy} title={`Copiar (${commandKey}+C)`} onClick={()=>void copyNow()}>
       <span className="t-icon-swap" data-state={copied?'b':'a'}>
         <span className="t-icon" data-icon="a"><CaptureIcon set={WHISPERA_ICONS.copy} name="copy" size={14}/></span>
         <span className="t-icon" data-icon="b"><CaptureIcon set={WHISPERA_ICONS.check} name="check" size={14}/></span>
@@ -549,7 +550,7 @@ function Toolbar({ context }: { context:Context }) {
   );
   return <><div className="capture-dock-origin" data-settled={dock.settled} style={{left:layout.railX,top:layout.railY}}>
     {compact ? (
-      <div ref={dockElement} className="arch-dock arch-dock-mini" data-vertical={vertical} style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties} aria-label="Herramientas minimizadas">
+      <div ref={dockElement} className="arch-dock arch-dock-mini capture-toolbar" data-session={context.id} data-vertical={vertical} style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties} aria-label="Herramientas minimizadas">
         {dock.grip('barra minimizada')}
         {context.kind === 'video' ? (
           <>
@@ -567,7 +568,7 @@ function Toolbar({ context }: { context:Context }) {
             </button>
           </>
         ) : (
-          <button className="arch-copy-btn" data-copied={copied} data-vertical={vertical} disabled={feedback.busy} title={`Copiar (${commandKey}+C)`} onClick={()=>void copyNow()}>
+          <button className="arch-copy-btn" aria-label="Copiar" data-copied={copied} data-vertical={vertical} disabled={feedback.busy} title={`Copiar (${commandKey}+C)`} onClick={()=>void copyNow()}>
             <span className="t-icon-swap" data-state={copied?'b':'a'}>
               <span className="t-icon" data-icon="a"><CaptureIcon set={WHISPERA_ICONS.copy} name="copy" size={14}/></span>
               <span className="t-icon" data-icon="b"><CaptureIcon set={WHISPERA_ICONS.check} name="check" size={14}/></span>
@@ -580,11 +581,11 @@ function Toolbar({ context }: { context:Context }) {
         </button>
       </div>
     ) : (
-      <ArchDock dockRef={dockElement} edge={edge} zoom={dock.zoom} ariaLabel="Herramientas de captura" top={archTop} bottom={archBottom}/>
+      <ArchDock dockRef={dockElement} className="capture-toolbar" session={context.id} edge={edge} zoom={dock.zoom} ariaLabel="Herramientas de captura" top={archTop} bottom={archBottom}/>
     )}
     {notice}
     {videoStatus.error&&<div className="capture-error" role="alert">{videoStatus.error}</div>}
-  </div>{panel&&<div ref={panelElement} className={`capture-line-panel t-dropdown ${closing?'is-closing':'is-open'}`} style={{left:layout.menuX,top:layout.menuY,width:panelMetrics.current.width}} data-origin={layout.side==='above'?'bottom-center':layout.side==='below'?'top-center':layout.side==='right'?'center-left':'center-right'} role="dialog" aria-label={panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='color'?'Color':panel==='width'?'Grosor':'Más herramientas'}>
+  </div>{panel&&<div ref={panelElement} className={`capture-line-panel t-dropdown ${closing?'is-closing':'is-open'}`} style={{left:layout.menuX,top:layout.menuY,width:panelMetrics.current.width}} data-origin={layout.side==='above'?'bottom-center':layout.side==='below'?'top-center':layout.side==='right'?'center-left':'center-right'} role="dialog" aria-label={panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='color'?'Color del trazo':panel==='width'?'Grosor':'Más herramientas'}>
     {panel==='color'?<div className="palette-dialog"><PaletteContents customOnly value={{base:'black',hex:feedback.color}} onChange={value=>void send({action:'color',value:selectionHex(value)})} close={closePanel}/></div>:<><div className="capture-panel-heading">{panel==='shapes'?'Formas':panel==='fonts'?'Tipografía':panel==='width'?'Grosor':'Más herramientas'}<button title="Cerrar panel" aria-label="Cerrar panel" onClick={closePanel}><X size={15}/></button></div>
     {panel==='shapes'?<div className="capture-shapes">{shapes.map(([name,Icon,label])=><button key={name} aria-label={label} aria-pressed={feedback.tool===name} onClick={()=>{setShape(name);void choose(name);}}>{name==='rectangle'?<CaptureIcon set={WHISPERA_ICONS.rectangle} name="rectangle" size={22}/>:<Icon size={22}/>}<span>{label==='Círculo / elipse'?'Elipse':label}</span></button>)}</div>:panel==='fonts'?<div className="capture-menu-actions">{TEXT_FONTS.map(f=><button key={f.id} aria-pressed={feedback.font===f.id} style={{fontFamily:f.family,fontWeight:f.weight}} onClick={()=>{void send({action:'font',value:f.id});closePanel();}}>{f.label}<span style={{marginLeft:'auto',opacity:.55,fontSize:11}}>Aa</span></button>)}</div>:panel==='width'?<div className="capture-stroke-options">{([[2,'Fino'],[3,'Normal'],[5,'Medio'],[8,'Grueso']] as const).map(([width,label])=><button key={width} aria-label={`Grosor ${label.toLowerCase()}`} aria-pressed={feedback.width===width} onClick={()=>void send({action:'width',value:String(width)})}><i style={{height:width}}/>{width} px</button>)}</div>:<div className="capture-menu-actions">{([['delete',X,'Eliminar selección',!feedback.count],['clear',Trash2,'Borrar todas las marcas',!feedback.count]] as const).map(([action,Icon,label,disabled])=><button key={action} disabled={disabled||feedback.busy} onClick={()=>void send({action})}><Icon size={16}/>{label}</button>)}<button onClick={()=>{closePanel();dock.resetPosition();}}><X size={14} style={{opacity:0}}/>Restablecer posición</button></div>}</>}
   </div>}</>;

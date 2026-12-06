@@ -9,5 +9,13 @@ export default defineConfig({
     dedupe: ["react", "react-dom", "motion", "clsx", "tailwind-merge"],
     alias: { "@": fileURLToPath(new URL("./vendor", import.meta.url)) },
   },
-  server: { host: "127.0.0.1", port: 5190, strictPort: true },
+  optimizeDeps: {
+    entries: ["index.html", "overlay.html", "tray-menu.html", "recorder.html"],
+  },
+  server: {
+    host: "127.0.0.1",
+    port: 5190,
+    strictPort: true,
+    watch: { ignored: ["**/src-tauri/**", "**/vendor/edge-drop/**"] },
+  },
 });

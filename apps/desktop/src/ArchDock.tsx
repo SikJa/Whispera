@@ -16,6 +16,7 @@ export default function ArchDock({
   dockRef,
   className = '',
   ariaLabel,
+  session,
   style,
 }: {
   top: ReactNode;
@@ -25,6 +26,7 @@ export default function ArchDock({
   dockRef?: RefObject<HTMLDivElement | null>;
   className?: string;
   ariaLabel?: string;
+  session?: string;
   style?: CSSProperties;
 }) {
   const gradId = 'arch-glass-' + useId().replace(/:/g, '');
@@ -226,6 +228,7 @@ export default function ArchDock({
       ref={dockRef}
       className={`arch-dock ${className}`}
       aria-label={ariaLabel}
+      data-session={session}
       data-edge={edge}
       data-vertical={vertical}
       style={{ position: 'relative', width: W, height: H, zoom, '--dock-zoom': zoom, userSelect: 'none', ...style } as CSSProperties}

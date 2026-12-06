@@ -4,7 +4,7 @@ import {installNativeMock} from './tests/native-mock.mjs';
 const browser=await launchSilentBrowser();
 const base=process.env.WHISPERA_TEST_URL||'http://127.0.0.1:5190';
 try {
-  const hud=await browser.newPage({viewport:{width:420,height:80}});
+  const hud=await browser.newPage({viewport:{width:640,height:160}});
   await hud.addInitScript(installNativeMock,{kind:'image'});
   await hud.addInitScript(()=>{
     const original=window.__TAURI_INTERNALS__.invoke;
@@ -15,10 +15,10 @@ try {
       return original(command,args);
     };
   });
-  await hud.goto(base+'/overlay.html?view=screen-hud');
+  await hud.goto(base+'/overlay.html?view=screen-tools');
   await hud.waitForFunction(()=>!!window.finishContext);
   await hud.evaluate(()=>window.emitNative('screen-editor-reset',{...window.editorContext,id:'current-session'}));
-  await hud.getByLabel('Acciones de captura',{exact:true}).waitFor();
+  await hud.getByLabel('Herramientas de captura',{exact:true}).waitFor();
   await hud.waitForFunction(()=>!!window.finishFeedback);
   await hud.evaluate(()=>{
     window.emitNative('screen-editor-feedback',{id:'current-session',feedback:{busy:false,error:''}});
@@ -27,6 +27,7 @@ try {
   await hud.waitForFunction(()=>window.calls.some(c=>c.command==='screen_editor_ready'));
   assert.equal(await hud.getByRole('alert').count(),0,'late initial feedback cannot replace live feedback');
   await hud.getByRole('button',{name:'Copiar',exact:true}).click();
+  await hud.waitForFunction(()=>window.calls.some(c=>c.command==='screen_editor_action'));
   assert.equal(await hud.evaluate(()=>window.calls.findLast(c=>c.command==='screen_editor_action').args.id),'current-session','late initial context cannot replace the resized/current capture');
   await hud.evaluate(()=>{window.failAction=true;});
   await hud.getByRole('button',{name:'Copiar',exact:true}).click();
@@ -34,6 +35,7 @@ try {
   await hud.evaluate(()=>{window.failAction=false;});
   await hud.getByRole('button',{name:'Cerrar aviso'}).click();
   await hud.getByRole('button',{name:'Copiar',exact:true}).click();
+  await hud.waitForTimeout(260);
   assert.equal(await hud.getByRole('alert').count(),0);
 
   const ink=await browser.newPage({viewport:{width:640,height:480}});
@@ -61,9 +63,9 @@ try {
   await tools.evaluate(()=>window.emitNative('screen-editor-drag',window.editorContext.id));
   await tools.getByRole('dialog',{name:'Color del trazo',exact:true}).waitFor({state:'detached'});
   assert.deepEqual(await tools.getByLabel('Herramientas de captura',{exact:true}).evaluate(e=>{const origin=e.closest('.capture-dock-origin');return{x:origin.style.left,y:origin.style.top};}),{x:'4px',y:'4px'},'drag clears expanded-menu offsets');
-  await tools.getByRole('button',{name:'Contraer herramientas'}).click();
+  await tools.getByRole('button',{name:'Minimizar barra de herramientas'}).click();
   await tools.evaluate(()=>window.emitNative('screen-editor-drag',window.editorContext.id));
-  assert.equal(await tools.getByLabel('Herramientas de captura').getAttribute('data-compact'),'true','drag preserves the compact toolbar');
+  await tools.getByLabel('Herramientas minimizadas').waitFor();
   const waiting=await browser.newPage({viewport:{width:640,height:480}});
   await waiting.addInitScript(installNativeMock,{kind:'image'});
   await waiting.addInitScript(()=>{

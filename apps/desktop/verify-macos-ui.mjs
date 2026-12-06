@@ -216,7 +216,7 @@ try {
       const selection = await pageFor(platform, {kind: 'image'});
       await selection.setViewportSize({width: 640, height: 480});
       await selection.goto(`${base}/overlay.html?view=screen-select`);
-      await selection.getByText(`${key}+A: pantalla completa`, {exact: true}).waitFor();
+      await selection.getByText(`${key}+A`, {exact: true}).waitFor();
       await selection.mouse.move(60, 100);
       await selection.mouse.down();
       await selection.mouse.move(220, 210);
@@ -264,12 +264,12 @@ try {
       assert.deepEqual((await calls(ink, 'screen_image_export')).slice(-2).map(call => call.args.action), ['copy', 'save']);
     }
     await noEffects(ink);
-    await ink.goto(`${base}/overlay.html?view=screen-hud`);
-    await ink.setViewportSize({width: 297, height: 56});
+    await ink.setViewportSize({width: 560, height: 140});
+    await ink.goto(`${base}/overlay.html?view=screen-tools`);
     await ink.getByRole('button', {name: 'Copiar', exact: true}).waitFor();
     assert.equal(await ink.getByRole('button', {name: 'Copiar', exact: true}).getAttribute('title'), `Copiar (${key}+C)`);
-    assert.equal(await ink.getByLabel('Guardar imagen').getAttribute('title'), `Guardar PNG (${key}+S)`);
-    await fits(ink, '.capture-image-actions');
+    assert.equal(await ink.getByLabel('Deshacer').getAttribute('title'), `Deshacer (${key}+Z)`);
+    await fits(ink, '.arch-dock-bottom');
     await ink.close();
 
     const trim = await pageFor(platform);

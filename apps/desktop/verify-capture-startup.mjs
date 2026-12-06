@@ -36,16 +36,15 @@ if(process.env.WHISPERA_READY_BASELINE) {
 const browser=await launchSilentBrowser();
 const base=process.env.WHISPERA_TEST_URL||'http://127.0.0.1:5190';
 try {
-  for(const kind of ['image','video']) for(const view of ['screen-tools','screen-hud']) {
-    const page=await browser.newPage({viewport:{width:380,height:600}});
+  for(const kind of ['image','video']) {
+    const page=await browser.newPage({viewport:{width:640,height:240}});
     await page.addInitScript(installNativeMock,{kind});
     await page.addInitScript(()=>{
       window.requestAnimationFrame=()=>0;window.cancelAnimationFrame=()=>{};
     });
-    await page.goto(`${base}/overlay.html?view=${view}`);
+    await page.goto(`${base}/overlay.html?view=screen-tools`);
     await page.waitForFunction(()=>window.calls.some(c=>c.command==='screen_editor_ready'),null,{polling:20,timeout:10000});
-    const expected=view==='screen-tools'?'Herramientas de captura':kind==='video'?'Controles de video':'Acciones de captura';
-    assert.equal(await page.getByLabel(expected,{exact:true}).count(),1);
+    assert.equal(await page.getByLabel('Herramientas de captura',{exact:true}).count(),1);
     assert.equal(await page.getByRole('alert').count(),0);
     await page.close();
   }

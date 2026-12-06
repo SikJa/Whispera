@@ -23,6 +23,7 @@ import FileImport from './FileImport';
 import ScreenRecorder, { ScreenOverlay, ScreenIndicator } from './ScreenRecorder';
 import { ScreenInk, ScreenTools, ScreenHud } from './ScreenEditor';
 const DocksPreview = React.lazy(() => import('./DocksPreview'));
+const WhatsNewPreview = React.lazy(() => import('./whats-new/WhatsNewPreview'));
 import ScreenFrozen from './ScreenFrozen';
 import SoundLab from "./SoundLab";
 import SoundSettings from "./SoundSettings";
@@ -141,7 +142,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
       <section className="desktop-content">
         <div className="page-heading"><div><h1>{title}</h1><p>{descriptions[route]}</p></div><AutoSaveStatus save={autosave}/></div>
         {message && <div className="notice" role="status">{message}<button aria-label="Cerrar aviso" onClick={() => setMessage("")}><X size={14} /></button></div>}
-        <div className="settings-section t-panel-reveal" key={route}>
+        <div className="settings-section" key={route}>
         {route==='updates'&&<UpdatesPanel updater={updater}/>}
         {route==='application'&&<ApplicationSettings/>}
         {route === 'screen' && <ScreenRecorder />}
@@ -155,7 +156,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
             <div className="swift-row">
               <label htmlFor="key">
                 Clave API de Groq
-                <span>{credentialStore}</span>
+                <span>{data.keyConfigured ? `Almacenada en ${credentialStore}` : credentialStore}</span>
               </label>
               <div className="swift-key-controls">
                 <input id="key" aria-label="Clave API de Groq" type={showKey ? "text" : "password"} autoComplete="off" value={key} placeholder={data.keyConfigured ? "••••••••••••••••" : "gsk_…"} onChange={e => setKey(e.target.value)} onBlur={()=>{if(key.trim()&&api.native)void run(async()=>{await api.saveKey(key);setKey("");},`Clave guardada automáticamente en ${credentialStore}`);}} />
@@ -243,7 +244,7 @@ if(!view||view==='settings')document.documentElement.dataset.settingsShell='true
 if (view?.startsWith('screen-')) document.documentElement.dataset.screenSelect = 'true';
 if (view === "record") document.documentElement.dataset.floating = "true";
 if(api.native&&view!=='screen-freeze'){ const stopHeartbeat=startHeartbeat(); import.meta.hot?.dispose(stopHeartbeat); }
-createRoot(document.getElementById("root")!).render(view === 'docks-preview' ? <React.Suspense fallback={null}><DocksPreview/></React.Suspense> : view === 'video-trim' ? <VideoTrim/> : view === 'screen-freeze' ? <ScreenFrozen/> : view === 'screen-select' ? <ScreenOverlay /> : view === 'screen-ink' ? <ScreenInk/> : view === 'screen-hud' ? <ScreenHud/> : view === 'screen-tools' ? <ScreenTools/> : view === 'screen-indicator' ? <ScreenIndicator /> : view === "import" ? <FileImport/> : view === "sounds" ? <SoundLab /> : view === "recorder" ? <RecorderPreview /> : view === "record" ? <FloatingRecorder /> : view === "details" ? <Recorder /> : <SettingsRoot/>);
+createRoot(document.getElementById("root")!).render(view === 'whats-new-preview' ? <React.Suspense fallback={null}><WhatsNewPreview/></React.Suspense> : view === 'docks-preview' ? <React.Suspense fallback={null}><DocksPreview/></React.Suspense> : view === 'video-trim' ? <VideoTrim/> : view === 'screen-freeze' ? <ScreenFrozen/> : view === 'screen-select' ? <ScreenOverlay /> : view === 'screen-ink' ? <ScreenInk/> : view === 'screen-hud' ? <ScreenHud/> : view === 'screen-tools' ? <ScreenTools/> : view === 'screen-indicator' ? <ScreenIndicator /> : view === "import" ? <FileImport/> : view === "sounds" ? <SoundLab /> : view === "recorder" ? <RecorderPreview /> : view === "record" ? <FloatingRecorder /> : view === "details" ? <Recorder /> : <SettingsRoot/>);
 
 import './plum-theme.css';
 import './swift-settings.css';

@@ -10,18 +10,18 @@ try {
   // The installed version has not been seen yet: the card opens by itself, centered.
   const card=page.getByTestId('syka-whats-new');
   await card.waitFor({timeout:5000});
-  await page.getByRole('heading',{name:'Transcribí en tu PC'}).waitFor();
+  await page.getByRole('heading',{name:'Mucho más liviana y silenciosa'}).waitFor();
   const box=await card.boundingBox();
   assert.ok(Math.abs(box.x+box.width/2-550)<4 && Math.abs(box.y+box.height/2-380)<4,'The card is centered');
   // Every page: arrows forward, the last offers Empezar, Atrás goes back.
-  for(const title of ['Elegí tu motor','Chau “Gracias” fantasma','Capturas más fluidas','Tu carpeta, tu color']){
+  for(const title of ['Nueva barra ArchDock adaptativa','Selector de monitor real y capturas veloces','Ajustes Liquid Glass y Sonidos renovados','Dictado instantáneo y sin interrupciones']){
     await card.press('ArrowRight');
     await page.getByRole('heading',{name:title}).waitFor();
   }
   await page.getByRole('button',{name:'Empezar',exact:true}).waitFor();
   await page.getByRole('button',{name:'Atrás',exact:true}).click();
-  await page.getByRole('heading',{name:'Capturas más fluidas'}).waitFor();
-  await page.getByRole('button',{name:/Ir a Transcribí en tu PC/}).click();
+  await page.getByRole('heading',{name:'Ajustes Liquid Glass y Sonidos renovados'}).waitFor();
+  await page.getByRole('button',{name:/Ir a Mucho más liviana y silenciosa/}).click();
   await page.getByRole('button',{name:'Ahora no',exact:true}).click();
   await card.waitFor({state:'detached'});
   assert.equal(await page.evaluate(()=>localStorage.getItem('whispera.whatsNew.seen')),'0.2.15');
@@ -31,7 +31,7 @@ try {
   assert.equal(await card.count(),0,'Seen versions stay closed');
   await page.getByRole('button',{name:'Actualizaciones',exact:true}).click();
   await page.getByRole('button',{name:'Ver novedades',exact:true}).click();
-  await page.getByRole('heading',{name:'Transcribí en tu PC'}).waitFor();
+  await page.getByRole('heading',{name:'Mucho más liviana y silenciosa'}).waitFor();
   await page.keyboard.press('Escape');
   await card.waitFor({state:'detached'});
   assert.deepEqual(errors,[]);

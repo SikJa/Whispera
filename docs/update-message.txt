@@ -1,1 +1,1 @@
-Las grabaciones de pantalla ya no se cortan si la PC se traba un momento, y si una falla, Whispera la recupera sola con su transcripción. La grabadora arranca al primer intento y deshacer y rehacer están en la barra de dibujo.
+Whispera se renueva: -97 % de CPU y -91 % de RAM en reposo, nueva barra ArchDock adaptativa en Carbón Mate, selector de monitor con forma real, Ajustes Liquid Glass y dictado sin interrupciones.

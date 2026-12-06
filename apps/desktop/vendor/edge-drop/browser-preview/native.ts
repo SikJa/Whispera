@@ -45,7 +45,8 @@ await nativeListen('library-open',()=>{
   else useStore.getState().setOpen(true);
 });
 await nativeListen('library-close',()=>void closePanel().catch(()=>{}));
-await nativeListen('library-changed',()=>{if(useStore.getState().open)void refresh().catch(()=>{});});
+let pendingChange=false;
+await nativeListen('library-changed',()=>{if(useStore.getState().open)void refresh().catch(()=>{});else pendingChange=true;});
 await nativeListen('tauri://drag-drop',async({payload}:any)=>{
   const point=payload.position;
   const element=document.elementFromPoint(point.x/devicePixelRatio,point.y/devicePixelRatio);
@@ -67,10 +68,11 @@ const whileOpen:[()=>void,number][]=[
   [async()=>{if(cursorBusy)return;cursorBusy=true;try{const point=await invoke('library_cursor');if(point&&typeof point.x==='number')emit('CursorEdge',point);}catch{}finally{cursorBusy=false;}},100],
   [()=>{void surface.sync().catch(surfaceError);},100],
 ];
+const hydratedAt=Date.now();
 let openTimers:ReturnType<typeof setInterval>[]=[];
 const syncTimers=(open:boolean)=>{
   if(open===(openTimers.length>0))return;
-  if(open){void refresh().catch(()=>{});openTimers=whileOpen.map(([run,period])=>setInterval(run,period));}
+  if(open){if(pendingChange||Date.now()-hydratedAt>600){pendingChange=false;void refresh().catch(()=>{});}openTimers=whileOpen.map(([run,period])=>setInterval(run,period));}
   else{openTimers.forEach(clearInterval);openTimers=[];}
 };
 useStore.subscribe(next=>syncTimers(next.open));

@@ -23,7 +23,10 @@ try {
     assert.ok(red>100,`shape ${i} appears in PNG (${red} pixels)`);
   }
   await page.keyboard.press('Control+z');await page.waitForFunction(()=>window.feedback.count===5);await page.keyboard.press('Control+y');await page.waitForFunction(()=>window.feedback.count===6);
-  await page.goto((process.env.WHISPERA_TEST_URL || 'http://127.0.0.1:5190') + '/overlay.html?view=screen-tools');await page.setViewportSize({width:350,height:510});
+  await page.goto((process.env.WHISPERA_TEST_URL || 'http://127.0.0.1:5190') + '/overlay.html?view=screen-tools');await page.setViewportSize({width:640,height:510});
+  await page.getByRole('button',{name:'Formas',exact:true}).click();
+  await page.waitForFunction(()=>window.calls.some(c=>c.command==='screen_editor_action'&&c.args.action.value==='rectangle'));
+  await page.evaluate(()=>window.emitNative('screen-editor-feedback',{id:'test-session',feedback:{tool:'rectangle'}}));
   await page.getByRole('button',{name:'Formas',exact:true}).click();
   for(const name of ['Rectángulo','Círculo / elipse','Triángulo','Rombo','Hexágono','Estrella'])assert.equal(await page.getByRole('button',{name,exact:true}).count(),1);
   await page.screenshot({path:'../../.local/line-shapes.png'});
@@ -34,16 +37,14 @@ try {
   assert.equal(await page.getByRole('dialog').getByRole('button',{name:'Eliminar selección'}).count(),1);
   await page.keyboard.press('Escape');await page.getByRole('dialog').waitFor({state:'detached'});
   await page.getByRole('button',{name:'Elegir color'}).click();
-  await page.getByRole('button',{name:'Personalizado',exact:true}).click();
   await page.getByRole('textbox',{name:'Código HEX'}).fill('#12ab34');await page.getByRole('textbox',{name:'Código HEX'}).press('Enter');
   await page.waitForFunction(()=>window.calls.some(c=>c.command==='screen_editor_action'&&c.args.action.action==='color'&&c.args.action.value==='#12AB34'));
   await page.screenshot({path:'../../.local/line-custom-color.png'});
-  const area=await page.getByRole('dialog').boundingBox();assert.ok(area.x>=0&&area.y>=0&&area.x+area.width<=350&&area.y+area.height<=510,'custom palette fits without scrolling');
-  await page.getByRole('button',{name:'Cerrar paleta'}).click();await page.getByRole('dialog').waitFor({state:'detached'});
-  const rail=await page.getByLabel('Herramientas de captura').boundingBox();assert.equal(rail.width,42);assert.ok(rail.height<=506);
-  assert.equal(await page.locator('.capture-toolbar').evaluate(e=>e.scrollHeight>e.clientHeight),false);
-  await page.getByRole('button',{name:'Contraer herramientas'}).click();await page.getByRole('button',{name:'Expandir herramientas'}).click();
-  await page.setViewportSize({width:350,height:380});assert.ok((await page.getByLabel('Herramientas de captura').boundingBox()).height<=372,'short screen toolbar has no internal scroll');
+  const area=await page.getByRole('dialog').boundingBox();assert.ok(area.x>=0&&area.y>=0&&area.x+area.width<=640&&area.y+area.height<=510,'custom palette fits without scrolling');
+  await page.keyboard.press('Escape');await page.getByRole('dialog').waitFor({state:'detached'});
+  const rail=await page.getByLabel('Herramientas de captura').boundingBox();assert.ok(rail.width<=620&&rail.height<=140,'ArchDock fits cleanly');
+  await page.getByRole('button',{name:'Minimizar barra de herramientas'}).click();await page.getByLabel('Herramientas minimizadas').waitFor();
+  await page.getByRole('button',{name:'Mostrar herramientas'}).click();await page.getByLabel('Herramientas de captura').waitFor();
   assert.deepEqual(errors,[]);
-  console.log('PASS: six real shapes exported to PNG, history, thin toolbar, nonduplicated actions, original Adobe custom palette and short-screen fit (mocked IPC).');
+  console.log('PASS: six real shapes exported to PNG, history, unified ArchDock, nonduplicated actions, custom color picker and compact toggle (mocked IPC).');
 } finally {await browser.close();}

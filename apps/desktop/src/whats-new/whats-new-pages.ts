@@ -3,7 +3,7 @@ import type { WhatsNewMessageKey } from "./whats-new-messages";
 /** Partes de Configuración a las que lleva el enlace de una página. */
 export type WhatsNewSection = "transcription" | "appearance";
 
-export type WhatsNewPageId = "local" | "setup" | "silence" | "capture" | "folder";
+export type WhatsNewPageId = "performance" | "archdock" | "monitors" | "glass" | "dictation";
 
 export interface WhatsNewPage {
   id: WhatsNewPageId;
@@ -13,21 +13,21 @@ export interface WhatsNewPage {
 
 /**
  * Las páginas de «Novedades» (la tarjeta de Kevin en Syka Legacy): un brillo
- * con su par de tonos y un dibujo por página. Al sacar una versión con
- * novedades nuevas, se cambian estas páginas y sus textos.
+ * con su par de tonos y un dibujo por página. Se muestra una única vez al
+ * actualizar a una versión nueva.
  */
 export const WHATS_NEW_PAGES: readonly WhatsNewPage[] = [
-  { id: "local", hues: [156, 244] },
+  { id: "performance", hues: [156, 208] },
+  { id: "archdock", hues: [216, 266] },
+  { id: "monitors", hues: [36, 298] },
   {
-    id: "setup",
-    hues: [204, 262],
-    link: { label: "setup.link", section: "transcription" },
+    id: "glass",
+    hues: [288, 232],
+    link: { label: "glass.link", section: "appearance" },
   },
-  { id: "silence", hues: [24, 306] },
-  { id: "capture", hues: [46, 296] },
   {
-    id: "folder",
-    hues: [292, 246],
-    link: { label: "folder.link", section: "appearance" },
+    id: "dictation",
+    hues: [14, 312],
+    link: { label: "dictation.link", section: "transcription" },
   },
 ];

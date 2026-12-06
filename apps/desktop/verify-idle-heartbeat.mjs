@@ -9,7 +9,7 @@ try {
     window.testHidden=true;
     Object.defineProperty(document,'hidden',{get:()=>window.testHidden});
   });
-  await page.goto((process.env.WHISPERA_TEST_URL||'http://127.0.0.1:5190')+'/overlay.html?view=screen-hud');
+  await page.goto((process.env.WHISPERA_TEST_URL||'http://127.0.0.1:5190')+'/overlay.html?view=screen-tools');
   await page.waitForFunction(()=>window.calls.some(c=>c.command==='screen_editor_ready'));
   const count=()=>page.evaluate(()=>window.calls.filter(c=>c.command==='ui_heartbeat').length);
   const before=await count();

@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import "tailwindcss" source("../src");
 @import "./controls.css";
 @source "../vendor/components/ui/folder-component.tsx";
 @source "../vendor/components/ui/button.tsx";

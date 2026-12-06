@@ -38,7 +38,7 @@ try {
  assert.equal(await page.evaluate(()=>window.binaryExportCount??0),1,'annotated export must use binary IPC without a numeric JSON array');
  // Compare the separate HUD/tool windows with the direct ink shortcut. Bridge
  // only the native action event; keep the real React handlers and export guard.
- for(const route of ['button','hud-key','tools-key']) {
+ for(const route of ['button','tools-key']) {
   const control=await browser.newPage();
   await control.addInitScript(installNativeMock,{kind:'image',width:400,height:300});
   await control.exposeFunction('forwardEditorAction',args=>page.evaluate(args=>window.emitNative('screen-editor-action',args),args));
@@ -46,7 +46,7 @@ try {
    const original=window.__TAURI_INTERNALS__.invoke;
    window.__TAURI_INTERNALS__.invoke=(command,args)=>command==='screen_editor_action'?window.forwardEditorAction(args):original(command,args);
   });
-  await control.goto((process.env.WHISPERA_TEST_URL||'http://127.0.0.1:5190')+`/overlay.html?view=${route==='tools-key'?'screen-tools':'screen-hud'}`);
+  await control.goto((process.env.WHISPERA_TEST_URL||'http://127.0.0.1:5190')+'/overlay.html?view=screen-tools');
   await control.waitForFunction(()=>window.calls.some(c=>c.command==='screen_editor_ready'));
   const before=await page.evaluate(()=>{window.holdExport=true;window.finishExport=undefined;return window.exports.length;});
   if(route==='button')await control.getByRole('button',{name:'Copiar',exact:true}).click();

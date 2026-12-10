@@ -91,6 +91,7 @@ private final class NativeCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     var engineObserver: NSObjectProtocol?
     // Access these only on queue. stop disarms and drains it before Rust frees context.
     var enabled = false
+    var scratch = Data()
     var converter: AVAudioConverter?
     var inputFormat: AVAudioFormat?
     let audioFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true)!
@@ -132,9 +133,13 @@ private final class NativeCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         onSamples { self.display = display }
         let settings = SCStreamConfiguration()
+        let isVideo = config.mode == "video"
         settings.width = config.output_width; settings.height = config.output_height
-        settings.pixelFormat = kCVPixelFormatType_32BGRA
-        settings.colorSpaceName = CGColorSpace.sRGB
+        // Video uses NV12 (2.67x smaller than BGRA and native to VideoToolbox) without sRGB conversion.
+        settings.pixelFormat = isVideo ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA
+        if !isVideo {
+            settings.colorSpaceName = CGColorSpace.sRGB
+        }
         settings.queueDepth = 3
         settings.showsCursor = config.cursor
         settings.minimumFrameInterval = CMTime(value: 1, timescale: config.mode == "system" ? 1 : 30)
@@ -146,11 +151,23 @@ private final class NativeCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             let bounds = CGRect(origin: .zero, size: CGDisplayBounds(id).size)
             guard [config.x, config.y, config.width, config.height].allSatisfy({ $0.isFinite }),
                   rect.width > 0, rect.height > 0, bounds.insetBy(dx: -0.5, dy: -0.5).contains(rect),
-                  settings.width > 0, settings.height > 0, settings.width <= 8192, settings.height <= 8192 else {
+                  settings.width > 0, settings.height > 0, settings.width <= 8192, settings.height <= 8192,
+                  (!isVideo || (settings.width % 2 == 0 && settings.height % 2 == 0)) else {
                 throw CaptureFailure(message: "El area de captura esta fuera de la pantalla")
             }
             // sourceRect uses display-local points; output size uses backing pixels.
             settings.sourceRect = rect
+        }
+        if config.mode == "snapshot", #available(macOS 14.0, *) {
+            // Instant one-shot capture without spinning up a live SCStream.
+            let reply = CaptureReply<CGImage>()
+            SCScreenshotManager.captureImage(contentFilter: filter(content, display), configuration: settings) { image, error in
+                if let image = image { reply.finish(.success(image)) }
+                else { reply.finish(.failure(error ?? CaptureFailure(message: "ScreenCaptureKit no entrego una imagen"))) }
+            }
+            let cgImage = try reply.wait()
+            try deliverSnapshot(cgImage)
+            return
         }
         let stream = SCStream(filter: filter(content, display), configuration: settings, delegate: self)
         onSamples { self.stream = stream }
@@ -168,6 +185,32 @@ private final class NativeCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         try reply.wait()
         CaptureRegistry.add(self)
+    }
+    private func deliverSnapshot(_ image: CGImage) throws {
+        let width = config.output_width, height = config.output_height
+        let stride = width * 4
+        var bgra = Data(count: stride * height)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        let drawn: Bool = bgra.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: stride,
+                      space: colorSpace,
+                      bitmapInfo: bitmapInfo
+                  ) else { return false }
+            ctx.interpolationQuality = .none
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { throw CaptureFailure(message: "No se pudo convertir la captura de pantalla") }
+        bgra.withUnsafeBytes {
+            callback(context, 0, $0.baseAddress?.assumingMemoryBound(to: UInt8.self), $0.count, 0)
+        }
     }
     func startMicrophone() throws {
         let authorization = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -239,6 +282,7 @@ private final class NativeCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     func stop() {
         let stream = onSamples { () -> SCStream? in
             enabled = false
+            scratch = Data()
             let current = self.stream
             self.stream = nil; display = nil; converter = nil; inputFormat = nil
             return current
@@ -285,18 +329,57 @@ private final class NativeCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard width == config.output_width, height == config.output_height else { fail("ScreenCaptureKit cambio el tamano de la imagen"); return }
         guard CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else { return }
         defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+        if config.mode == "video" {
+            guard CVPixelBufferIsPlanar(pixels), CVPixelBufferGetPlaneCount(pixels) >= 2,
+                  let yBase = CVPixelBufferGetBaseAddressOfPlane(pixels, 0),
+                  let uvBase = CVPixelBufferGetBaseAddressOfPlane(pixels, 1) else {
+                fail("ScreenCaptureKit entrego una imagen NV12 incompleta"); return
+            }
+            let yStride = CVPixelBufferGetBytesPerRowOfPlane(pixels, 0)
+            let uvStride = CVPixelBufferGetBytesPerRowOfPlane(pixels, 1)
+            let uvHeight = CVPixelBufferGetHeightOfPlane(pixels, 1)
+            let uvRowBytes = CVPixelBufferGetWidthOfPlane(pixels, 1) * 2
+            let yBytes = width * height
+            let uvBytes = uvRowBytes * uvHeight
+            let total = yBytes + uvBytes
+            guard yStride >= width, uvStride >= uvRowBytes, uvHeight == height / 2, uvRowBytes == width else {
+                fail("ScreenCaptureKit entrego planos NV12 incompatibles"); return
+            }
+            if scratch.count != total { scratch = Data(count: total) }
+            scratch.withUnsafeMutableBytes { dst in
+                guard let target = dst.baseAddress else { return }
+                if yStride == width {
+                    memcpy(target, yBase, yBytes)
+                } else {
+                    for row in 0..<height {
+                        memcpy(target.advanced(by: row * width), yBase.advanced(by: row * yStride), width)
+                    }
+                }
+                let uvTarget = target.advanced(by: yBytes)
+                if uvStride == uvRowBytes {
+                    memcpy(uvTarget, uvBase, uvBytes)
+                } else {
+                    for row in 0..<uvHeight {
+                        memcpy(uvTarget.advanced(by: row * uvRowBytes), uvBase.advanced(by: row * uvStride), uvRowBytes)
+                    }
+                }
+            }
+            scratch.withUnsafeBytes { callback(context, 0, $0.baseAddress?.assumingMemoryBound(to: UInt8.self), $0.count, 0) }
+            return
+        }
         guard let base = CVPixelBufferGetBaseAddress(pixels) else { return }
         let stride = CVPixelBufferGetBytesPerRow(pixels)
         guard stride >= width * 4 else { fail("ScreenCaptureKit entrego una imagen incompleta"); return }
         if stride == width * 4 {
             callback(context, 0, base.assumingMemoryBound(to: UInt8.self), stride * height, 0)
         } else {
-            var packed = Data(count: width * height * 4)
-            packed.withUnsafeMutableBytes { target in
+            let total = width * height * 4
+            if scratch.count != total { scratch = Data(count: total) }
+            scratch.withUnsafeMutableBytes { target in
                 guard let target = target.baseAddress else { return }
                 for row in 0..<height { memcpy(target.advanced(by: row * width * 4), base.advanced(by: row * stride), width * 4) }
             }
-            packed.withUnsafeBytes { callback(context, 0, $0.baseAddress?.assumingMemoryBound(to: UInt8.self), $0.count, 0) }
+            scratch.withUnsafeBytes { callback(context, 0, $0.baseAddress?.assumingMemoryBound(to: UInt8.self), $0.count, 0) }
         }
     }
     func systemAudio(_ sample: CMSampleBuffer) {

@@ -17,6 +17,12 @@ if (existsSync(generated)) {
     if (entry.isFile() && ['.js', '.css'].includes(extname(entry.name)) && !current.has(entry.name)) unlinkSync(resolve(generated, entry.name));
   }
 }
-cpSync(resolve(vendor, 'browser-dist'), destination, { recursive: true });
+for (const entry of readdirSync(destination, { withFileTypes: true })) {
+  if (entry.isFile() && extname(entry.name) === '.webm') unlinkSync(resolve(destination, entry.name));
+}
+cpSync(resolve(vendor, 'browser-dist'), destination, {
+  recursive: true,
+  filter: src => extname(src) !== '.webm',
+});
 cpSync(resolve(vendor, 'LICENSE'), resolve(destination, 'EDGE-DROP-LICENSE.txt'));
 cpSync(resolve(vendor, 'src/components/grid-reveal.LICENSE'), resolve(destination, 'GRID-REVEAL-LICENSE.txt'));

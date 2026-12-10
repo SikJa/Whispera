@@ -34,6 +34,7 @@ function edge(points: [number, number][]) {
 
 export default function LiquidPanel({ target, expanded, onSettled, onEmptied }: { target: RefObject<HTMLElement | null>; expanded: boolean; onSettled: () => void; onEmptied?: () => void }) {
   const svg = useRef<SVGSVGElement>(null);
+  const bodyGroup = useRef<SVGGElement>(null);
   const body = useRef<SVGPathElement>(null);
   const gloss = useRef<SVGPathElement>(null);
   const drops = useRef<SVGGElement>(null);
@@ -59,14 +60,23 @@ export default function LiquidPanel({ target, expanded, onSettled, onEmptied }: 
     const floaters: Bubble[] = [];
     const flying: Drop[] = [];
     let slosh = 0;
+    let dropsEmpty = true, bubblesEmpty = true;
+    let filterActive = !reduce;
+    let drawnW = -1, drawnH = -1, drawnL = -1, drawnT = -1;
 
+    const setFilter = (active: boolean) => {
+      if (active === filterActive) return;
+      filterActive = active;
+      if (active) bodyGroup.current?.setAttribute("filter", `url(#${filter})`);
+      else bodyGroup.current?.removeAttribute("filter");
+    };
     const measure = () => { width = aside.offsetWidth; height = aside.offsetHeight; left = aside.offsetLeft; top = aside.offsetTop; };
-    const resize = new ResizeObserver(() => { measure(); start(); });
+    const onResize = () => { measure(); start(); };
+    const resize = new ResizeObserver(onResize);
     resize.observe(aside);
 
     const step = () => {
       clock += STEP;
-      measure();
       if (width !== lastWidth) {
         // A width change travels down from the toggle as a wave front.
         const growing = width > lastWidth;
@@ -112,8 +122,10 @@ export default function LiquidPanel({ target, expanded, onSettled, onEmptied }: 
     };
 
     const draw = () => {
-      host.style.left = `${left}px`; host.style.top = `${top}px`;
-      host.setAttribute("width", String(width + 160)); host.setAttribute("height", String(height));
+      if (left !== drawnL) { host.style.left = `${left}px`; drawnL = left; }
+      if (top !== drawnT) { host.style.top = `${top}px`; drawnT = top; }
+      if (width !== drawnW) { host.setAttribute("width", String(width + 160)); drawnW = width; }
+      if (height !== drawnH) { host.setAttribute("height", String(height)); drawnH = height; }
       const span = height - 2 * RADIUS;
       const surface = height * level;
       const points: [number, number][] = [];
@@ -140,8 +152,24 @@ export default function LiquidPanel({ target, expanded, onSettled, onEmptied }: 
         stream.current.setAttribute("width", String(pouring ? thin : 0));
         stream.current.setAttribute("height", String(pouring ? Math.max(0, surface + 70) : 0));
       }
-      if (drops.current) drops.current.innerHTML = flying.map(f => `<circle cx="${f.x.toFixed(1)}" cy="${f.y.toFixed(1)}" r="${f.r.toFixed(1)}"/>`).join("");
-      if (bubbles.current) bubbles.current.innerHTML = floaters.map(b => `<circle cx="${(b.x + Math.sin(b.phase) * 2).toFixed(1)}" cy="${b.y.toFixed(1)}" r="${b.r.toFixed(1)}"/>`).join("");
+      if (drops.current) {
+        if (flying.length > 0) {
+          drops.current.innerHTML = flying.map(f => `<circle cx="${f.x.toFixed(1)}" cy="${f.y.toFixed(1)}" r="${f.r.toFixed(1)}"/>`).join("");
+          dropsEmpty = false;
+        } else if (!dropsEmpty) {
+          drops.current.innerHTML = "";
+          dropsEmpty = true;
+        }
+      }
+      if (bubbles.current) {
+        if (floaters.length > 0) {
+          bubbles.current.innerHTML = floaters.map(b => `<circle cx="${(b.x + Math.sin(b.phase) * 2).toFixed(1)}" cy="${b.y.toFixed(1)}" r="${b.r.toFixed(1)}"/>`).join("");
+          bubblesEmpty = false;
+        } else if (!bubblesEmpty) {
+          bubbles.current.innerHTML = "";
+          bubblesEmpty = true;
+        }
+      }
     };
 
     const energy = () => {
@@ -153,12 +181,23 @@ export default function LiquidPanel({ target, expanded, onSettled, onEmptied }: 
       frame = 0;
       acc += Math.min(.1, (now - last) / 1000); last = now;
       while (acc >= STEP) { step(); acc -= STEP; }
-      draw();
       rest = energy() < 2 && !intro && !pointer ? rest + 1 : 0;
-      if (rest < 20) frame = requestAnimationFrame(tick);
+      if (rest >= 20) {
+        x.fill(width);
+        v.fill(0);
+        setFilter(false);
+        draw();
+        return;
+      }
+      if (!reduce) setFilter(true);
+      draw();
+      frame = requestAnimationFrame(tick);
     };
-    function start() { if (!frame) { last = performance.now(); rest = 0; frame = requestAnimationFrame(tick); } }
-    wake.current = start;
+    function start() {
+      if (!reduce) setFilter(true);
+      if (!frame) { last = performance.now(); rest = 0; frame = requestAnimationFrame(tick); }
+    }
+    wake.current = () => { measure(); start(); };
 
     const move = (e: PointerEvent) => {
       const box = aside.getBoundingClientRect();
@@ -171,18 +210,21 @@ export default function LiquidPanel({ target, expanded, onSettled, onEmptied }: 
     // Settings windows are hidden, not closed: pour again every time one is shown.
     const replay = () => {
       if (document.hidden || reduce) return;
+      measure();
       level = 1; intro = true; introTime = 0; slosh = 0;
       floaters.length = 0; flying.length = 0;
       emptied.current?.(); start();
     };
     window.addEventListener("pointermove", move);
+    window.addEventListener("resize", onResize);
     document.addEventListener("pointerleave", leave);
     document.addEventListener("visibilitychange", replay);
-    if (reduce) settled.current();
+    if (reduce) { setFilter(false); settled.current(); }
     draw(); start();
     return () => {
       cancelAnimationFrame(frame); resize.disconnect();
-      window.removeEventListener("pointermove", move); document.removeEventListener("pointerleave", leave);
+      window.removeEventListener("pointermove", move); window.removeEventListener("resize", onResize);
+      document.removeEventListener("pointerleave", leave);
       document.removeEventListener("visibilitychange", replay);
     };
   }, [target]);
@@ -200,7 +242,7 @@ export default function LiquidPanel({ target, expanded, onSettled, onEmptied }: 
         <stop offset=".45" stopColor="transparent" />
       </linearGradient>
     </defs>
-    <g filter={`url(#${filter})`} className="liquid-body">
+    <g ref={bodyGroup} filter={`url(#${filter})`} className="liquid-body">
       <rect ref={stream} y="-60" width="0" height="0" rx="3" />
       <path ref={body} />
       <g ref={drops} />

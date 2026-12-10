@@ -85,6 +85,18 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+// Atomic temp-file write + rename without a blocking sync_all() disk barrier on
+// the hot dictation return path; the transcript is durably persisted asynchronously.
+fn atomic_json_fast(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = File::create(&tmp).map_err(|e| e.to_string())?;
+    file.write_all(&serde_json::to_vec(value).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    file.flush().map_err(|e| e.to_string())?;
+    drop(file);
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
 fn window(index: u64, samples: u64, rate: u32, finalizing: bool) -> Option<Window> {
     if rate == 0 {
         return None;
@@ -374,7 +386,7 @@ async fn original(dir: &Path, p: &Plan) -> Result<String, String> {
                 Some(wav) => groq::transcribe_raw_wav_bytes(wav, &p.settings, &p.rules).await?,
                 None => String::new(),
             };
-            atomic_json(&cache, &text)?;
+            atomic_json_fast(&cache, &text)?;
             text
         };
         texts.push(text);

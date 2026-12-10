@@ -40,16 +40,31 @@ export function constrained(start: Point, end: Point, tool: Tool, shift: boolean
   return end;
 }
 export function bounds(mark: Mark) {
-  const xs = mark.points.map(p => p.x), ys = mark.points.map(p => p.y);
-  const x = Math.min(...xs), y = Math.min(...ys);
-  return { x, y, width: mark.tool === 'text' ? Math.max(24, (mark.text?.length ?? 1) * (14 + mark.width * 3) * .62) : Math.max(...xs) - x,
-    height: mark.tool === 'text' ? 18 + mark.width * 3 : Math.max(...ys) - y };
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const points = mark.points;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return {
+    x: minX,
+    y: minY,
+    width: mark.tool === 'text' ? Math.max(24, (mark.text?.length ?? 1) * (14 + mark.width * 3) * .62) : maxX - minX,
+    height: mark.tool === 'text' ? 18 + mark.width * 3 : maxY - minY,
+  };
 }
 export function hitTest(marks: Mark[], point: Point) {
-  return [...marks].reverse().find(mark => {
+  for (let i = marks.length - 1; i >= 0; i--) {
+    const mark = marks[i];
     const b = bounds(mark), margin = Math.max(7, mark.width);
-    return point.x >= b.x - margin && point.x <= b.x + b.width + margin && point.y >= b.y - margin && point.y <= b.y + b.height + margin;
-  });
+    if (point.x >= b.x - margin && point.x <= b.x + b.width + margin && point.y >= b.y - margin && point.y <= b.y + b.height + margin) {
+      return mark;
+    }
+  }
+  return undefined;
 }
 export function paint(ctx: CanvasRenderingContext2D, mark: Mark) {
   const first = mark.points[0], last = mark.points.at(-1)!;
@@ -82,7 +97,7 @@ export function paint(ctx: CanvasRenderingContext2D, mark: Mark) {
   } else {
     if (mark.tool === 'highlight') { ctx.globalAlpha = .35; ctx.lineWidth = mark.width * 6; ctx.lineCap = 'butt'; }
     ctx.beginPath(); ctx.moveTo(first.x, first.y);
-    for (const p of mark.points.slice(1)) ctx.lineTo(p.x, p.y);
+    for (let i = 1; i < mark.points.length; i++) ctx.lineTo(mark.points[i].x, mark.points[i].y);
     if (mark.points.length === 1) ctx.lineTo(first.x + .01, first.y);
     ctx.stroke();
     if (mark.tool === 'arrow') {

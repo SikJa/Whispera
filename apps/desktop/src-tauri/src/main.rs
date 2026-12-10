@@ -52,8 +52,61 @@ mod system_audio;
 mod trace;
 mod tray;
 use storage::{Rule, Settings, Snapshot, Store};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    RwLock,
+};
 use tauri::{Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_global_shortcut::Shortcut;
+
+#[derive(Default, Clone, Copy)]
+struct HotkeyCache {
+    generation: u64,
+    voice: Option<Shortcut>,
+    video: Option<Shortcut>,
+    image: Option<Shortcut>,
+    library: Option<Shortcut>,
+    replay: Option<Shortcut>,
+    escape: Option<Shortcut>,
+}
+
+pub(crate) fn sync_hotkeys(app: &tauri::AppHandle) -> HotkeyCache {
+    let generation = storage::hotkey_config_generation();
+    let store = app.state::<Store>();
+    let voice = store
+        .get::<Settings>("settings")
+        .ok()
+        .and_then(|s| shortcuts::parse(&s.hotkey).ok());
+    let prefs: screen::Preferences = store.get("screen_preferences").unwrap_or_default();
+    let video = shortcuts::parse(&prefs.hotkey).ok();
+    let image = shortcuts::parse(&prefs.image_hotkey).ok();
+    let library = shortcuts::parse(&library::hotkey(app)).ok();
+    let replay = {
+        let key = replay::hotkey(app);
+        if key.is_empty() {
+            None
+        } else {
+            shortcuts::parse(&key).ok()
+        }
+    };
+    let escape = shortcuts::parse("Escape").ok();
+    let next = HotkeyCache {
+        generation,
+        voice,
+        video,
+        image,
+        library,
+        replay,
+        escape,
+    };
+    if let Some(lock) = app.try_state::<RwLock<HotkeyCache>>() {
+        if let Ok(mut guard) = lock.write() {
+            *guard = next;
+        }
+    }
+    next
+}
 
 #[tauri::command]
 fn open_groq_console() -> Result<(), String> {
@@ -64,8 +117,10 @@ fn open_groq_console() -> Result<(), String> {
 async fn snapshot(app: tauri::AppHandle) -> Result<Snapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<Store>();
+        let settings: Settings = store.get("settings")?;
+        health::set_watchdog(&app, settings.watchdog);
         Ok(Snapshot {
-            settings: store.get("settings")?,
+            settings,
             rules: store.get("rules")?,
             history: store.history()?,
             key_configured: groq::api_key().is_ok(),
@@ -98,9 +153,13 @@ fn local_model_remove(id: String) -> Result<(), String> {
 }
 #[tauri::command]
 async fn read_settings(app: tauri::AppHandle) -> Result<Settings, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<Store>().get("settings"))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings: Settings = app.state::<Store>().get("settings")?;
+        health::set_watchdog(&app, settings.watchdog);
+        Ok(settings)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn read_history(app: tauri::AppHandle) -> Result<Vec<storage::Transcript>, String> {
@@ -146,6 +205,8 @@ async fn save_settings(
         }
         shortcuts::update(&app, &old.hotkey, &settings.hotkey)?;
         store.put("settings", &settings)?;
+        health::set_watchdog(&app, settings.watchdog);
+        sync_hotkeys(&app);
         local_asr::preload(&settings);
         Ok(())
     })
@@ -303,6 +364,7 @@ async fn open_recorder(app: tauri::AppHandle, visible: Option<bool>) -> Result<(
         .map_err(|e| e.to_string())?
 }
 fn show_recorder(app: tauri::AppHandle) -> Result<(), String> {
+    RECORDER_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
     prepare_recorder(app, true)
 }
 #[tauri::command]
@@ -408,6 +470,97 @@ pub(crate) fn boost_current_thread() {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     }
 }
+/// Scoped boost for pooled worker threads handling hotkey dispatch, restoring
+/// the original priority on drop so unrelated pooled tasks do not stay elevated.
+struct ThreadBoost {
+    #[cfg(windows)]
+    previous: i32,
+}
+impl ThreadBoost {
+    fn enter() -> Self {
+        #[cfg(windows)]
+        let previous = unsafe {
+            use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+            GetThreadPriority(GetCurrentThread())
+        };
+        boost_current_thread();
+        Self {
+            #[cfg(windows)]
+            previous,
+        }
+    }
+}
+impl Drop for ThreadBoost {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.previous != i32::MAX {
+            unsafe {
+                use windows::Win32::System::Threading::{
+                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY,
+                };
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(self.previous));
+            }
+        }
+    }
+}
+/// Asks Windows to trim unreferenced Rust process pages from the working set.
+pub fn trim_process_working_set() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetProcessWorkingSetSizeEx(
+                hprocess: *mut std::ffi::c_void,
+                dwminimumworkingsetsize: usize,
+                dwmaximumworkingsetsize: usize,
+                flags: u32,
+            ) -> i32;
+        }
+        let _ = SetProcessWorkingSetSizeEx(GetCurrentProcess().0, usize::MAX, usize::MAX, 0);
+    }
+}
+fn trim_idle_memory(app: &tauri::AppHandle) {
+    if let Some(store) = app.try_state::<Store>() {
+        store.shrink_memory();
+    }
+    trim_process_working_set();
+}
+static MAIN_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
+static RECORDER_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn schedule_working_set_trim(app: tauri::AppHandle) {
+    let generation = MAIN_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        if MAIN_IDLE_GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            if MAIN_IDLE_GEN.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            if app
+                .get_webview_window("main")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let engine_busy = app
+                .try_state::<engine::Engine>()
+                .is_some_and(|e| {
+                    health::busy(&e.recorder.snapshot().phase)
+                        || e.processing.load(Ordering::SeqCst)
+                });
+            if engine_busy || screen::busy(&app) {
+                return;
+            }
+            trim_idle_memory(&app);
+        })
+        .await;
+    });
+}
 /// Applies native Windows 11 Acrylic translucency and rounded corners to the
 /// frameless Settings window so the dark theme sits over a soft frosted glass backdrop.
 fn apply_settings_backdrop(window: &tauri::WebviewWindow) {
@@ -495,19 +648,23 @@ pub(crate) fn set_webview_memory_low(window: &tauri::WebviewWindow, low: bool, s
 /// Tells WebView2 itself whether the window is visible so `document.hidden`
 /// becomes reliable, Chromium stops compositing, and hidden windows trim RAM.
 pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) {
-    #[cfg(windows)]
-    {
-        let suspend = !visible && window.label() == "main";
-        let _ = window.with_webview(move |webview| unsafe {
-            use webview2_com::Microsoft::Web::WebView2::Win32::{
-                ICoreWebView2_19, ICoreWebView2_3,
-                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-            };
-            use webview2_com::TrySuspendCompletedHandler;
-            use windows::core::Interface;
-            let controller = webview.controller();
-            if visible {
+    let label = window.label().to_string();
+    if visible {
+        health::notify_visible(window.app_handle());
+        if label == "recorder" {
+            RECORDER_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
+        } else if label == "main" {
+            MAIN_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
+        }
+        #[cfg(windows)]
+        {
+            let _ = window.with_webview(move |webview| unsafe {
+                use webview2_com::Microsoft::Web::WebView2::Win32::{
+                    ICoreWebView2_19, ICoreWebView2_3,
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+                };
+                use windows::core::Interface;
+                let controller = webview.controller();
                 if let Ok(core) = controller.CoreWebView2() {
                     if let Ok(v3) = core.cast::<ICoreWebView2_3>() {
                         let _ = v3.Resume();
@@ -517,24 +674,103 @@ pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) 
                     }
                 }
                 let _ = controller.SetIsVisible(true);
-            } else {
-                let _ = controller.SetIsVisible(false);
-                if let Ok(core) = controller.CoreWebView2() {
-                    if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
-                        let _ = v19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+            });
+        }
+        return;
+    }
+
+    if label == "recorder" {
+        let generation = RECORDER_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        #[cfg(windows)]
+        {
+            let _ = window.with_webview(move |webview| unsafe {
+                let _ = webview.controller().SetIsVisible(false);
+            });
+        }
+        // Suspend recorder after 15s idle (keeping NORMAL memory target for < 40 ms wake);
+        // only drop to LOW memory target after 3 minutes of deep idle.
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            if RECORDER_IDLE_GEN.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            if let Some(w) = app.get_webview_window("recorder") {
+                if !w.is_visible().unwrap_or(true) {
+                    #[cfg(windows)]
+                    {
+                        let _ = w.with_webview(move |webview| unsafe {
+                            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+                            use webview2_com::TrySuspendCompletedHandler;
+                            use windows::core::Interface;
+                            let controller = webview.controller();
+                            let _ = controller.SetIsVisible(false);
+                            if let Ok(core) = controller.CoreWebView2() {
+                                if let Ok(v3) = core.cast::<ICoreWebView2_3>() {
+                                    let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+                                    let _ = v3.TrySuspend(&handler);
+                                }
+                            }
+                        });
                     }
-                    if suspend {
-                        if let Ok(v3) = core.cast::<ICoreWebView2_3>() {
-                            let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
-                            let _ = v3.TrySuspend(&handler);
+                    let trim_app = app.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        if RECORDER_IDLE_GEN.load(Ordering::SeqCst) != generation {
+                            return;
                         }
+                        if !trim_app
+                            .get_webview_window("main")
+                            .and_then(|m| m.is_visible().ok())
+                            .unwrap_or(false)
+                            && !screen::busy(&trim_app)
+                        {
+                            trim_idle_memory(&trim_app);
+                        }
+                    })
+                    .await;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(165)).await;
+            if RECORDER_IDLE_GEN.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            if let Some(w) = app.get_webview_window("recorder") {
+                if !w.is_visible().unwrap_or(true) {
+                    set_webview_memory_low(&w, true, true);
+                }
+            }
+        });
+        return;
+    }
+
+    let suspend = label == "main";
+    #[cfg(windows)]
+    {
+        let _ = window.with_webview(move |webview| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, ICoreWebView2_3,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            };
+            use webview2_com::TrySuspendCompletedHandler;
+            use windows::core::Interface;
+            let controller = webview.controller();
+            let _ = controller.SetIsVisible(false);
+            if let Ok(core) = controller.CoreWebView2() {
+                if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
+                    let _ = v19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+                }
+                if suspend {
+                    if let Ok(v3) = core.cast::<ICoreWebView2_3>() {
+                        let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+                        let _ = v3.TrySuspend(&handler);
                     }
                 }
             }
         });
     }
-    #[cfg(not(windows))]
-    let _ = (window, visible);
+    if suspend {
+        schedule_working_set_trim(window.app_handle().clone());
+    }
 }
 #[tauri::command]
 fn open_settings(app: tauri::AppHandle) -> Result<(), String> {
@@ -641,21 +877,26 @@ fn main() {
                         return;
                     }
                     if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        // Dispatch off the main thread immediately: no SQLite reads on the UI thread.
+                        // Dispatch off the main thread immediately: 0 SQLite reads on hot path.
                         let app = app.clone();
                         let pressed = *shortcut;
                         tauri::async_runtime::spawn_blocking(move || {
-                            if let Ok(settings) = app.state::<Store>().get::<Settings>("settings") {
-                                if shortcuts::parse(&settings.hotkey).is_ok_and(|key| key == pressed) {
-                                    match engine::toggle_dictation(&app) {
-                                        Ok(true) => { let _ = show_recorder(app); }
-                                        Ok(false) => {}
-                                        Err(e) => app.state::<engine::Engine>().recorder.change(|s| s.error = e),
-                                    }
-                                    return;
+                            let _boost = ThreadBoost::enter();
+                            let current_gen = storage::hotkey_config_generation();
+                            let cached = app
+                                .try_state::<RwLock<HotkeyCache>>()
+                                .and_then(|lock| lock.read().ok().map(|g| *g))
+                                .filter(|c| c.generation == current_gen)
+                                .unwrap_or_else(|| sync_hotkeys(&app));
+                            if cached.voice == Some(pressed) {
+                                match engine::toggle_dictation(&app) {
+                                    Ok(true) => { let _ = show_recorder(app); }
+                                    Ok(false) => {}
+                                    Err(e) => app.state::<engine::Engine>().recorder.change(|s| s.error = e),
                                 }
+                                return;
                             }
-                            if shortcuts::parse("Escape").is_ok_and(|key| key == pressed)
+                            if cached.escape == Some(pressed)
                                 && (app.state::<screen::Screen>().busy() || app.state::<capture_session::ImageCapture>().screen.busy())
                             {
                                 if let Err(error) = screen::escape(&app) {
@@ -663,27 +904,23 @@ fn main() {
                                 }
                                 return;
                             }
-                            let preferences: screen::Preferences = app
-                                .state::<Store>()
-                                .get("screen_preferences")
-                                .unwrap_or_default();
-                            if shortcuts::parse(&preferences.image_hotkey).is_ok_and(|key| key == pressed) {
+                            if cached.image == Some(pressed) {
                                 if let Err(error) = screen::select_image(&app) {
                                     screen::report_image_error(&app, error);
                                 }
                                 return;
                             }
-                            if shortcuts::parse(&preferences.hotkey).is_ok_and(|key| key == pressed) {
+                            if cached.video == Some(pressed) {
                                 if let Err(error) = screen::toggle(&app) {
                                     screen::report_error(&app, error);
                                 }
                                 return;
                             }
-                            if shortcuts::parse(&library::hotkey(&app)).is_ok_and(|key| key == pressed) {
+                            if cached.library == Some(pressed) {
                                 tauri::async_runtime::spawn(async move { let _ = library::library_toggle(app).await; });
                                 return;
                             }
-                            if shortcuts::parse(&replay::hotkey(&app)).is_ok_and(|key| key == pressed) {
+                            if cached.replay == Some(pressed) {
                                 if let Err(error) = replay::save(&app) {
                                     replay::report_error(&app, error);
                                 }
@@ -726,10 +963,11 @@ fn main() {
             store
                 .event("Whispera 2 iniciada")
                 .map_err(std::io::Error::other)?;
-            if let Ok(settings) = store.get::<Settings>("settings") { local_asr::preload(&settings); }
-            tauri::async_runtime::spawn(local_asr::prepare_speech_detector());
             app.manage(store);
-            if let Ok(binary)=screen::ffmpeg(app.handle()) {screen::warm_encoder(&binary);lossless_upload::configure(binary);}
+            app.manage(RwLock::new(HotkeyCache::default()));
+            if let Ok(binary) = screen::ffmpeg(app.handle()) {
+                lossless_upload::configure(binary);
+            }
             let startup_app=app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 if let Err(error)=startup::reconcile() {
@@ -775,18 +1013,15 @@ fn main() {
                 let _ = app.state::<Store>().event(&e);
             }
             replay::initialize(app.handle());
+            sync_hotkeys(app.handle());
             windows_capture_keys::start(app.handle());
             // Creating the dictation window takes about a second (a new WebView2);
             // do it hidden after startup instead of on the first shortcut press.
             let recorder_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                let _ = tauri::async_runtime::spawn_blocking(move || prepare_recorder(recorder_app, false)).await;
-            });
-            let capture_app = app.handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                if let Err(error) = screen::warm_selectors(&capture_app) {
-                    let _ = capture_app.state::<Store>().event(&format!("Preparacion de capturas: {error}"));
+                if recorder_app.get_webview_window("recorder").is_none() {
+                    let _ = tauri::async_runtime::spawn_blocking(move || prepare_recorder(recorder_app, false)).await;
                 }
             });
             app.manage(tray::TrayMenu::default());
@@ -803,7 +1038,17 @@ fn main() {
                     }
                 })
                 .build(app)?;
-            if std::env::args().any(|arg| arg == "--settings")
+            let reopen_after_update = app
+                .state::<Store>()
+                .get::<bool>("reopen_settings_after_update")
+                .unwrap_or(false);
+            if reopen_after_update {
+                let _ = app
+                    .state::<Store>()
+                    .put("reopen_settings_after_update", &false);
+            }
+            if reopen_after_update
+                || std::env::args().any(|arg| arg == "--settings")
                 || !app
                     .state::<Store>()
                     .get::<bool>("setup_complete")
@@ -961,6 +1206,7 @@ fn main() {
                     if let Err(error) = shortcuts::capture(&app, false) {
                         let _ = app.state::<Store>().event(&error);
                     }
+                    sync_hotkeys(&app);
                 });
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -983,25 +1229,29 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("No se pudo iniciar Whispera Preview")
-        .run(|_app, event| match event {
-            #[cfg(target_os = "macos")]
-            tauri::RunEvent::Ready if std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true")
-                && std::env::var("WHISPERA_CI_SMOKE").as_deref()==Ok("1")
-                && std::env::args().any(|arg|arg=="--ci-smoke") => {
-                let app=app.clone();
-                std::thread::spawn(move||{
-                    std::thread::sleep(std::time::Duration::from_secs(5));
-                    println!("WHISPERA_CI_READY");
-                    app.exit(0);
-                });
+        .run(|app, event| {
+            #[cfg(not(target_os = "macos"))]
+            let _ = app;
+            match event {
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Ready if std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true")
+                    && std::env::var("WHISPERA_CI_SMOKE").as_deref()==Ok("1")
+                    && std::env::args().any(|arg|arg=="--ci-smoke") => {
+                    let app=app.clone();
+                    std::thread::spawn(move||{
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        println!("WHISPERA_CI_READY");
+                        app.exit(0);
+                    });
+                }
+                tauri::RunEvent::ExitRequested { code, api, .. } => {
+                    if lifecycle::prevent_implicit_exit(code) {
+                        api.prevent_exit();
+                        lifecycle::record("Implicit exit prevented; tray app remains active");
+                    } else { lifecycle::record(&format!("Explicit exit requested: {code:?}")); }
+                }
+                tauri::RunEvent::Exit => lifecycle::clean_exit(),
+                _ => {}
             }
-            tauri::RunEvent::ExitRequested { code, api, .. } => {
-                if lifecycle::prevent_implicit_exit(code) {
-                    api.prevent_exit();
-                    lifecycle::record("Implicit exit prevented; tray app remains active");
-                } else { lifecycle::record(&format!("Explicit exit requested: {code:?}")); }
-            }
-            tauri::RunEvent::Exit => lifecycle::clean_exit(),
-            _ => {}
         });
 }

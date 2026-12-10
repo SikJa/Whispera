@@ -19,6 +19,17 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+const rtfCache = new Map<string, Intl.RelativeTimeFormat>()
+function getRtf(lang: string, style: 'narrow' | 'short'): Intl.RelativeTimeFormat {
+  const key = `${lang}:${style}`
+  let cached = rtfCache.get(key)
+  if (!cached) {
+    cached = new Intl.RelativeTimeFormat(lang, { numeric: 'always', style })
+    rtfCache.set(key, cached)
+  }
+  return cached
+}
+
 /** Relative time formatted with native Intl locale rules (e.g. "2 дня назад", "3 hours ago"). */
 export function relativeTime(ts: number): string {
   const diff = Date.now() - ts
@@ -28,7 +39,7 @@ export function relativeTime(ts: number): string {
   const lang = getResolvedLanguage()
 
   try {
-    const rtf = new Intl.RelativeTimeFormat(lang, { numeric: 'always', style: 'narrow' })
+    const rtf = getRtf(lang, 'narrow')
     let res: string
     if (s < 60) res = rtf.format(-s, 'second')
     else if (s < 3600) res = rtf.format(-Math.round(s / 60), 'minute')
@@ -39,7 +50,7 @@ export function relativeTime(ts: number): string {
     // In locales where narrow style outputs leading '-' without past indicator (e.g. French "-30 s", Russian "-30 с"),
     // fallback to short style which provides abbreviated units with proper past tense ("il y a 30 s", "30 сек. назад").
     if (res.startsWith('-')) {
-      const rtfShort = new Intl.RelativeTimeFormat(lang, { numeric: 'always', style: 'short' })
+      const rtfShort = getRtf(lang, 'short')
       if (s < 60) return rtfShort.format(-s, 'second')
       if (s < 3600) return rtfShort.format(-Math.round(s / 60), 'minute')
       if (s < 86400) return rtfShort.format(-Math.round(s / 3600), 'hour')

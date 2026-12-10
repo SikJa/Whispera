@@ -426,7 +426,35 @@ export const useStore = create<AppState>((set, get) => ({
     const prevItems = get().items
     if (
       prevItems.length === items.length &&
-      prevItems.every((it, i) => it.id === items[i]?.id && it.pinned === items[i]?.pinned && it.hitCount === items[i]?.hitCount && it.capturedAt === items[i]?.capturedAt && JSON.stringify(it.data) === JSON.stringify(items[i]?.data))
+      prevItems.every((it, i) => {
+        const next = items[i]
+        if (!next || it.id !== next.id || it.pinned !== next.pinned || it.hitCount !== next.hitCount || it.capturedAt !== next.capturedAt) return false
+        const a: any = it.data, b: any = next.data
+        if (a === b) return true
+        if (!a || !b || a.kind !== b.kind) return false
+        if (a.text !== b.text || a.imageId !== b.imageId || a.preview !== b.preview) return false
+        const aPaths: string[] | undefined = a.paths, bPaths: string[] | undefined = b.paths
+        if ((aPaths?.length ?? 0) !== (bPaths?.length ?? 0)) return false
+        if (aPaths && bPaths) {
+          for (let j = 0; j < aPaths.length; j++) if (aPaths[j] !== bPaths[j]) return false
+        }
+        const aImgs: any[] | undefined = a.images, bImgs: any[] | undefined = b.images
+        if ((aImgs?.length ?? 0) !== (bImgs?.length ?? 0)) return false
+        if (aImgs && bImgs) {
+          for (let j = 0; j < aImgs.length; j++) {
+            if (aImgs[j]?.imageId !== bImgs[j]?.imageId || aImgs[j]?.preview !== bImgs[j]?.preview) return false
+          }
+        }
+        const aEntries: any[] | undefined = a.entries, bEntries: any[] | undefined = b.entries
+        if ((aEntries?.length ?? 0) !== (bEntries?.length ?? 0)) return false
+        if (aEntries && bEntries) {
+          for (let j = 0; j < aEntries.length; j++) {
+            if (aEntries[j]?.name !== bEntries[j]?.name || aEntries[j]?.size !== bEntries[j]?.size) return false
+          }
+        }
+        if (a.processing?.status !== b.processing?.status || a.processing?.error !== b.processing?.error || a.processing?.seconds !== b.processing?.seconds) return false
+        return true
+      })
     ) {
       return
     }

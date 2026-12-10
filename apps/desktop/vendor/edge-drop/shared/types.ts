@@ -245,7 +245,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showEdgeLocationHint: false,
   soundEffects: true,
   lastSeenChangelogVersion: undefined,
-  hoverActivation: true,
+  hoverActivation: false,
   fontSizeScale: 1.0,
   autoUpdates: true,
   updateMode: 'auto',

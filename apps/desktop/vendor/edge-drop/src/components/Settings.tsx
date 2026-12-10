@@ -188,16 +188,11 @@ export function Settings({
   }, [])
 
   useEffect(() => {
-    let timer: number
     const pullTimer = window.setTimeout(() => {
       void useStore.getState().refreshLaunchAtLogin()
-      timer = window.setInterval(() => {
-        void useStore.getState().refreshLaunchAtLogin()
-      }, 2000)
     }, 300)
     return () => {
       window.clearTimeout(pullTimer)
-      if (timer) window.clearInterval(timer)
     }
   }, [])
 
@@ -1024,14 +1019,14 @@ export function Settings({
                   <div className="shelf-card-inline-text">
                     <div className="setting-title">{t('behaviour.hoverActivationTitle')}</div>
                     <div className="setting-desc">
-                      {(settings.hoverActivation ?? true)
+                      {(settings.hoverActivation ?? false)
                         ? t('behaviour.hoverActivationDescOn')
                         : t('behaviour.hoverActivationDescOff', { shortcut: settings.toggleHotkey || 'Alt+C' })}
                     </div>
                   </div>
                   <div className="shelf-card-inline-action">
                     <Toggle
-                      checked={settings.hoverActivation ?? true}
+                      checked={settings.hoverActivation ?? false}
                       onChange={(v) => {
                         if (!v) {
                           patch({ hoverActivation: false, suppressInFullscreen: false })
@@ -1071,20 +1066,20 @@ export function Settings({
                 <div className="shelf-card-top">
                   <div className="setting-group-label">{t('groups.fullscreenProtection') || 'FULLSCREEN PROTECTION'}</div>
                 </div>
-                <div className="shelf-card-inline" style={{ opacity: (settings.hoverActivation ?? true) ? 1 : 0.45 }}>
+                <div className="shelf-card-inline" style={{ opacity: (settings.hoverActivation ?? false) ? 1 : 0.45 }}>
                   <div className="shelf-card-inline-text">
                     <div className="setting-title">{t('behaviour.fullscreenProtectionTitle')}</div>
                     <div className="setting-desc">
-                      {(settings.hoverActivation ?? true)
+                      {(settings.hoverActivation ?? false)
                         ? t('behaviour.fullscreenProtectionDesc')
                         : t('behaviour.disabledHoverOff')}
                     </div>
                   </div>
                   <div className="shelf-card-inline-action">
                     <Toggle
-                      checked={(settings.hoverActivation ?? true) ? settings.suppressInFullscreen : false}
-                      onChange={(v) => (settings.hoverActivation ?? true) && patch({ suppressInFullscreen: v })}
-                      disabled={!(settings.hoverActivation ?? true)}
+                      checked={(settings.hoverActivation ?? false) ? settings.suppressInFullscreen : false}
+                      onChange={(v) => (settings.hoverActivation ?? false) && patch({ suppressInFullscreen: v })}
+                      disabled={!(settings.hoverActivation ?? false)}
                     />
                   </div>
                 </div>
@@ -1691,14 +1686,14 @@ export function Settings({
                       <div className="shelf-card-inline-text">
                         <div className="setting-title">{t('behaviour.hoverActivationTitle')}</div>
                         <div className="setting-desc">
-                          {(settings.hoverActivation ?? true)
+                          {(settings.hoverActivation ?? false)
                             ? t('behaviour.hoverActivationDescOn')
                             : t('behaviour.hoverActivationDescOff', { shortcut: settings.toggleHotkey || 'Alt+C' })}
                         </div>
                       </div>
                       <div className="shelf-card-inline-action">
                         <Toggle
-                          checked={settings.hoverActivation ?? true}
+                          checked={settings.hoverActivation ?? false}
                           onChange={(v) => {
                             if (!v) {
                               patch({ hoverActivation: false, suppressInFullscreen: false })
@@ -1734,7 +1729,7 @@ export function Settings({
                   </div>
 
                   {/* Card 6: Fullscreen Protection */}
-                  <div className="setting-card" style={{ opacity: (settings.hoverActivation ?? true) ? 1 : 0.45, transition: 'opacity 0.2s ease' }}>
+                  <div className="setting-card" style={{ opacity: (settings.hoverActivation ?? false) ? 1 : 0.45, transition: 'opacity 0.2s ease' }}>
                     <div className="shelf-card-top">
                       <div className="setting-group-label">{t('groups.fullscreenProtection') || 'FULLSCREEN PROTECTION'}</div>
                     </div>
@@ -1742,16 +1737,16 @@ export function Settings({
                       <div className="shelf-card-inline-text">
                         <div className="setting-title">{t('behaviour.fullscreenProtectionTitle')}</div>
                         <div className="setting-desc">
-                          {(settings.hoverActivation ?? true)
+                          {(settings.hoverActivation ?? false)
                             ? t('behaviour.fullscreenProtectionDesc')
                             : t('behaviour.disabledHoverOff')}
                         </div>
                       </div>
                       <div className="shelf-card-inline-action">
                         <Toggle
-                          checked={(settings.hoverActivation ?? true) ? settings.suppressInFullscreen : false}
-                          onChange={(v) => (settings.hoverActivation ?? true) && patch({ suppressInFullscreen: v })}
-                          disabled={!(settings.hoverActivation ?? true)}
+                          checked={(settings.hoverActivation ?? false) ? settings.suppressInFullscreen : false}
+                          onChange={(v) => (settings.hoverActivation ?? false) && patch({ suppressInFullscreen: v })}
+                          disabled={!(settings.hoverActivation ?? false)}
                         />
                       </div>
                     </div>

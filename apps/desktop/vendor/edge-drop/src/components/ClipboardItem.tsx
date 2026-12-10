@@ -14,7 +14,7 @@
  * clamped preview; file items list names or bundle badge. Motion is handled by
  * the parent list (layout/AnimatePresence), so this component stays presentational.
  */
-import { memo, useState, useCallback, useEffect, useRef, forwardRef, type ReactNode } from 'react'
+import { memo, useState, useCallback, useEffect, useMemo, useRef, forwardRef, type ReactNode } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import { Download, Pencil, FileCode2 } from 'lucide-react'
 import { VideoTile } from './VideoTile'
@@ -90,20 +90,21 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
   const dragging = useStore(s => s.internalDragReq?.id === item.id)
   const reduceMotion = useReducedMotion()
 
-  const settings = useStore((s) => s.settings)
-  const isHorizontal = settings.stickPosition === 'top'
-  const colorInfo = item.data.kind === 'text' ? parseColor(item.data.text) : null
+  const isHorizontal = useStore((s) => s.settings.stickPosition === 'top')
+  const colorInfo = useMemo(
+    () => (item.data.kind === 'text' ? parseColor(item.data.text) : null),
+    [item.data]
+  )
 
   // Accordion expansion: ONE stack open at a time, coordinated store-wide
   // (expanding another stack collapses this one; Escape / outside click /
   // filter or settings switches collapse via the same store field).
-  const expandedStackId = useStore((s) => s.expandedStackId)
-  const expanded = expandedStackId === item.id
+  const expanded = useStore((s) => s.expandedStackId === item.id)
   const setExpandedFlag = useCallback((v: boolean) => {
     useStore.getState().setExpandedStackId(v ? item.id : null)
   }, [item.id])
 
-  const isPreviewing = useStore((s) => s.previewItemId) === item.id
+  const isPreviewing = useStore((s) => s.previewItemId === item.id)
   const isBundle = (item.data.kind === 'files' && item.data.paths.length > 1) || item.data.kind === 'image-collection'
 
   const bundleCount = item.data.kind === 'image-collection'
@@ -306,7 +307,6 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
         className={`item-main${isPreviewing ? ' force-actions previewing' : ''}`}
         data-id={item.id}
         draggable={!nativePointerDrag && !isPreviewing && (!isBundle || !expanded)}
-        onMouseEnter={handlePrestage}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onDragStart={(e) => {
@@ -703,7 +703,6 @@ function HorizontalBundleExpanded({
             className="horizontal-subitem-tile"
             variants={rowVariants}
             draggable
-            onMouseEnter={() => window.edge.prestageDrag({ id: item.id, imageId: img.imageId })}
             onPointerDown={() => window.edge.prestageDrag({ id: item.id, imageId: img.imageId })}
             onDragStartCapture={(e: any) => { e.stopPropagation(); onDragStart(e, { id: item.id, imageId: img.imageId }) }}
             onClick={(e) => { e.stopPropagation(); tryPaste(() => window.edge.pasteSubitem({ id: item.id, imageId: img.imageId })) }}
@@ -761,7 +760,6 @@ function HorizontalBundleExpanded({
               className="horizontal-subitem-tile"
               variants={rowVariants}
               draggable
-              onMouseEnter={() => window.edge.prestageDrag({ id: item.id, paths: [filePath] })}
               onPointerDown={() => window.edge.prestageDrag({ id: item.id, paths: [filePath] })}
               onDragStartCapture={(e: any) => { e.stopPropagation(); onDragStart(e, { id: item.id, paths: [filePath] }) }}
               onClick={(e) => { e.stopPropagation(); tryPaste(() => window.edge.pasteSubitem({ id: item.id, paths: [filePath] })) }}
@@ -903,7 +901,6 @@ function BundleFluidPreview({
                 className="fluid-card-row"
                 variants={rowVariants}
                 draggable
-                onMouseEnter={() => window.edge.prestageDrag({ id: item.id, imageId: img.imageId })}
                 onPointerDown={() => window.edge.prestageDrag({ id: item.id, imageId: img.imageId })}
                 onDragStartCapture={(e: any) => { e.stopPropagation(); onDragStart(e, { id: item.id, imageId: img.imageId }) }}
                 onClick={(e) => { e.stopPropagation(); tryPaste(() => window.edge.pasteSubitem({ id: item.id, imageId: img.imageId })) }}
@@ -1018,7 +1015,6 @@ function BundleFluidPreview({
                   className="fluid-card-row"
                   variants={rowVariants}
                   draggable
-                  onMouseEnter={() => window.edge.prestageDrag({ id: item.id, paths: [filePath] })}
                   onPointerDown={() => window.edge.prestageDrag({ id: item.id, paths: [filePath] })}
                   onDragStartCapture={(e: any) => { e.stopPropagation(); onDragStart(e, { id: item.id, paths: [filePath] }) }}
                   onClick={(e) => { e.stopPropagation(); tryPaste(() => window.edge.pasteSubitem({ id: item.id, paths: [filePath] })) }}

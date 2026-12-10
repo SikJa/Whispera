@@ -9,8 +9,8 @@ import PalettePanel from './PalettePanel';
 import {selectionFromHex,selectionHex} from './palette';
 import './LibraryBrowser.css';
 
-type Preferences = { captureGlobal:boolean; incognito:boolean; historyLimit:number; autoDeleteHours:number; clearUnpinnedOnRestart:boolean; transcribeVideo:boolean; videoTranscriptAttachment:boolean; backgroundColor:string };
-const defaults:Preferences = {captureGlobal:true,incognito:false,historyLimit:250,autoDeleteHours:48,clearUnpinnedOnRestart:false,transcribeVideo:true,videoTranscriptAttachment:true,backgroundColor:'#000000'};
+type Preferences = { captureGlobal:boolean; incognito:boolean; hoverActivation:boolean; historyLimit:number; autoDeleteHours:number; clearUnpinnedOnRestart:boolean; transcribeVideo:boolean; videoTranscriptAttachment:boolean; backgroundColor:string };
+const defaults:Preferences = {captureGlobal:true,incognito:false,hoverActivation:false,historyLimit:250,autoDeleteHours:48,clearUnpinnedOnRestart:false,transcribeVideo:true,videoTranscriptAttachment:true,backgroundColor:'#000000'};
 export default function LibrarySettings() {
   const [tab,setTab]=useState<'browser'|'settings'>('browser');
   const [value,setValue]=useState(defaults);
@@ -42,6 +42,7 @@ export default function LibrarySettings() {
     <fieldset disabled={!native||loading||!ready||busy} style={{border:0,padding:0,margin:0,minWidth:0}}>
       <div className="form-row"><label>Color de fondo del portapapeles</label><PalettePanel title="Color de fondo del portapapeles" value={selectionFromHex(value.backgroundColor)} onChange={color=>changeValue(p=>({...p,backgroundColor:selectionHex(color)}))}/></div>
       {toggle('captureGlobal','Guardar lo copiado en otras aplicaciones','Textos, enlaces, imágenes y archivos. Se guarda localmente.')}
+      {toggle('hoverActivation','Abrir al apoyar el cursor en el borde','Desactivado por defecto: usá el atajo de teclado para abrir el portapapeles sin aperturas accidentales.')}
       {toggle('incognito','Pausar el historial','No guardar nuevos elementos, incluidas las capturas de Whispera.')}
       <div className="form-row"><label htmlFor="library-limit">Capacidad del historial<span>Los elementos fijados se conservan.</span></label><input id="library-limit" type="number" min={10} max={1000} step={10} value={value.historyLimit} onChange={e=>changeValue(p=>({...p,historyLimit:Number(e.target.value)}))}/></div>
       <div className="form-row"><label htmlFor="library-retention">Eliminar automáticamente</label><select id="library-retention" value={value.autoDeleteHours} onChange={e=>changeValue(p=>({...p,autoDeleteHours:Number(e.target.value)}))}>{[0,24,48,168,720].map(hours=><option value={hours} key={hours}>{hours===0?'Nunca':hours<168?`${hours} horas`:`${hours/24} días`}</option>)}{![0,24,48,168,720].includes(value.autoDeleteHours)&&<option value={value.autoDeleteHours}>{value.autoDeleteHours} horas</option>}</select></div>

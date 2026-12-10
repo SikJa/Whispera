@@ -1,9 +1,8 @@
-import VideoTrim from './VideoTrim';
 import {startHeartbeat} from './ui-heartbeat';
 import {applyAppTheme,AppThemePicker} from './app-theme';
 import UpdatesPanel, {useUpdates} from "./UpdatesPanel";
 import {listen as listenUpdate} from "@tauri-apps/api/event";
-import React, { useEffect, useLayoutEffect, useState, useRef } from "react";
+import React, { Suspense, useEffect, useLayoutEffect, useState, useRef } from "react";
 import {useAutoSave,AutoSaveStatus} from './useAutoSave';
 import { createRoot } from "react-dom/client";
 import { Dialog, Modal, ModalOverlay } from "react-aria-components";
@@ -13,19 +12,24 @@ import { Button } from "../vendor/components/ui/button";
 import "@fontsource-variable/instrument-sans";
 import ControlledFolder from "./ControlledFolder";
 import IndicatorArtwork from "./IndicatorArtwork";
-import RealisticFolder from "./RealisticFolder";
 import {artworkColor, artworkModel, artworkModels} from "./artwork-models";
 import PalettePanel from "./PalettePanel";
-import RecorderPreview from "./RecorderPreview";
-import Recorder from "./Recorder";
-import FloatingRecorder from "./FloatingRecorder";
-import FileImport from './FileImport';
-import ScreenRecorder, { ScreenOverlay, ScreenIndicator } from './ScreenRecorder';
-import { ScreenInk, ScreenTools, ScreenHud } from './ScreenEditor';
+const RealisticFolder = React.lazy(() => import("./RealisticFolder"));
+const VideoTrim = React.lazy(() => import('./VideoTrim'));
+const RecorderPreview = React.lazy(() => import("./RecorderPreview"));
+const Recorder = React.lazy(() => import("./Recorder"));
+const FloatingRecorder = React.lazy(() => import("./FloatingRecorder"));
+const FileImport = React.lazy(() => import('./FileImport'));
+const ScreenRecorder = React.lazy(() => import('./ScreenRecorder'));
+const ScreenOverlay = React.lazy(() => import('./ScreenCaptureViews').then(m => ({ default: m.ScreenOverlay })));
+const ScreenIndicator = React.lazy(() => import('./ScreenCaptureViews').then(m => ({ default: m.ScreenIndicator })));
+const ScreenInk = React.lazy(() => import('./ScreenEditor').then(m => ({ default: m.ScreenInk })));
+const ScreenTools = React.lazy(() => import('./ScreenEditor').then(m => ({ default: m.ScreenTools })));
+const ScreenHud = React.lazy(() => import('./ScreenEditor').then(m => ({ default: m.ScreenHud })));
 const DocksPreview = React.lazy(() => import('./DocksPreview'));
 const WhatsNewPreview = React.lazy(() => import('./whats-new/WhatsNewPreview'));
-import ScreenFrozen from './ScreenFrozen';
-import SoundLab from "./SoundLab";
+const ScreenFrozen = React.lazy(() => import('./ScreenFrozen'));
+const SoundLab = React.lazy(() => import("./SoundLab"));
 import SoundSettings from "./SoundSettings";
 import WindowChrome from "./WindowChrome";
 import SettingsSidebar from "./SettingsSidebar";
@@ -145,7 +149,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
         <div className="settings-section" key={route}>
         {route==='updates'&&<UpdatesPanel updater={updater}/>}
         {route==='application'&&<ApplicationSettings/>}
-        {route === 'screen' && <ScreenRecorder />}
+        {route === 'screen' && <Suspense fallback={null}><ScreenRecorder /></Suspense>}
         {route === 'library' && <LibrarySettings />}
         {route==='sounds'&&<SoundSettings settings={data.settings} patch={patch} onError={setMessage}/>}
         {route==='diagnostics'&&<><div className="form-row"><label htmlFor="watchdog">Recuperar interfaz sin respuesta</label><SettingsSwitch id="watchdog" label="Vigilancia de interfaz" checked={data.settings.watchdog} onChange={v=>patch({watchdog:v})}/></div><button disabled={!api.native||busy} onClick={()=>run(()=>invoke('restart_app'),'Reiniciando')}><RotateCcw size={16}/>Reiniciar Whispera</button></>}
@@ -197,7 +201,7 @@ function SettingsApp({sidebarExpanded}:{sidebarExpanded:boolean}) {
           <AppThemePicker value={data.settings.appTheme} background={data.settings.appBackground} onChange={appTheme=>patch({appTheme,appBackground:''})} onBackgroundChange={appBackground=>patch({appBackground})}/>
           <hr className="appearance-divider"/>
           <h3 className="appearance-section">Carpeta de dictado</h3><p className="appearance-section-hint">La carpeta que aparece mientras dictás y transcribís.</p>
-          <div className="artwork-picker" role="group" aria-label="Modelo de carpeta"><button className="artwork-arrow" aria-label="Modelo anterior" onClick={()=>changeArtwork(-1)}><ChevronLeft size={22}/></button><div className="appearance-preview">{data.settings.dictationArtwork==='realistic'?<RealisticFolder mode="demo" color={artworkColor(data.settings,'realistic')} fallback={<ControlledFolder color="black" customColor={data.settings.color} size="sm" visualState="rest" />}/>:data.settings.dictationArtwork==='metallic'?<IndicatorArtwork kind="folder" original={data.settings.metallicOriginal??true} color={data.settings.metallicColor??'#ffffff'}/>:<ControlledFolder color="black" customColor={data.settings.color} size="sm" visualState="rest" />}</div><button className="artwork-arrow" aria-label="Modelo siguiente" onClick={()=>changeArtwork(1)}><ChevronRight size={22}/></button></div><div className="artwork-model-name" aria-live="polite">{artworkModels[artworkIndex].name}<small>{artworkIndex+1} / {artworkModels.length}</small></div>
+          <div className="artwork-picker" role="group" aria-label="Modelo de carpeta"><button className="artwork-arrow" aria-label="Modelo anterior" onClick={()=>changeArtwork(-1)}><ChevronLeft size={22}/></button><div className="appearance-preview">{data.settings.dictationArtwork==='realistic'?<Suspense fallback={<ControlledFolder color="black" customColor={data.settings.color} size="sm" visualState="rest" />}><RealisticFolder mode="demo" color={artworkColor(data.settings,'realistic')} fallback={<ControlledFolder color="black" customColor={data.settings.color} size="sm" visualState="rest" />}/></Suspense>:data.settings.dictationArtwork==='metallic'?<IndicatorArtwork kind="folder" original={data.settings.metallicOriginal??true} color={data.settings.metallicColor??'#ffffff'}/>:<ControlledFolder color="black" customColor={data.settings.color} size="sm" visualState="rest" />}</div><button className="artwork-arrow" aria-label="Modelo siguiente" onClick={()=>changeArtwork(1)}><ChevronRight size={22}/></button></div><div className="artwork-model-name" aria-live="polite">{artworkModels[artworkIndex].name}<small>{artworkIndex+1} / {artworkModels.length}</small></div>
           <div className="settings-list" aria-label="Ajustes de la carpeta">
             <div className="form-row"><label>Color de la carpeta<span>{artwork.colorHint}</span></label><div className="color-control">
               <button className="color-restore" aria-label={artwork.restore.label} title={artwork.restore.label} disabled={!artwork.restore.active(data.settings)} aria-hidden={!artwork.restore.active(data.settings)} tabIndex={artwork.restore.active(data.settings)?0:-1} data-active={artwork.restore.active(data.settings)} onClick={()=>patch(artwork.restore.patch(data.settings))}><RotateCcw size={15}/></button>
@@ -244,7 +248,11 @@ if(!view||view==='settings')document.documentElement.dataset.settingsShell='true
 if (view?.startsWith('screen-')) document.documentElement.dataset.screenSelect = 'true';
 if (view === "record") document.documentElement.dataset.floating = "true";
 if(api.native&&view!=='screen-freeze'){ const stopHeartbeat=startHeartbeat(); import.meta.hot?.dispose(stopHeartbeat); }
-createRoot(document.getElementById("root")!).render(view === 'whats-new-preview' ? <React.Suspense fallback={null}><WhatsNewPreview/></React.Suspense> : view === 'docks-preview' ? <React.Suspense fallback={null}><DocksPreview/></React.Suspense> : view === 'video-trim' ? <VideoTrim/> : view === 'screen-freeze' ? <ScreenFrozen/> : view === 'screen-select' ? <ScreenOverlay /> : view === 'screen-ink' ? <ScreenInk/> : view === 'screen-hud' ? <ScreenHud/> : view === 'screen-tools' ? <ScreenTools/> : view === 'screen-indicator' ? <ScreenIndicator /> : view === "import" ? <FileImport/> : view === "sounds" ? <SoundLab /> : view === "recorder" ? <RecorderPreview /> : view === "record" ? <FloatingRecorder /> : view === "details" ? <Recorder /> : <SettingsRoot/>);
+createRoot(document.getElementById("root")!).render(
+  <Suspense fallback={null}>
+    {view === 'whats-new-preview' ? <WhatsNewPreview/> : view === 'docks-preview' ? <DocksPreview/> : view === 'video-trim' ? <VideoTrim/> : view === 'screen-freeze' ? <ScreenFrozen/> : view === 'screen-select' ? <ScreenOverlay /> : view === 'screen-ink' ? <ScreenInk/> : view === 'screen-hud' ? <ScreenHud/> : view === 'screen-tools' ? <ScreenTools/> : view === 'screen-indicator' ? <ScreenIndicator /> : view === "import" ? <FileImport/> : view === "sounds" ? <SoundLab /> : view === "recorder" ? <RecorderPreview /> : view === "record" ? <FloatingRecorder /> : view === "details" ? <Recorder /> : <SettingsRoot/>}
+  </Suspense>
+);
 
 import './plum-theme.css';
 import './swift-settings.css';

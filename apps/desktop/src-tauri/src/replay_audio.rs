@@ -66,20 +66,41 @@ impl Audio {
         let error=self.error();if !error.is_empty(){return Err(error);}
         let history=self.history.lock().map_err(|_|"Audio ocupado")?;
         if !history.error.is_empty(){return Err(history.error.clone());}
-        let frames=(end.saturating_duration_since(start).as_secs_f64()*self.rate as f64).round() as usize;
-        let mut result=vec![0i16;frames*self.channels as usize];
-        for block in &history.blocks{
-            let duration=Duration::from_secs_f64(block.samples.len() as f64/self.channels as f64/self.rate as f64);
-            let begin=block.end.checked_sub(duration).unwrap_or(block.end);
-            if block.end<=start||begin>=end{continue;}
-            let source=if begin<start{(start.duration_since(begin).as_secs_f64()*self.rate as f64).round() as usize*self.channels as usize}else{0};
-            let target=if begin>start{(begin.duration_since(start).as_secs_f64()*self.rate as f64).round() as usize*self.channels as usize}else{0};
-            let count=block.samples.len().saturating_sub(source).min(result.len().saturating_sub(target));
-            if count>0{result[target..target+count].copy_from_slice(&block.samples[source..source+count]);}
-        }
-        let bytes=result.into_iter().flat_map(i16::to_le_bytes).collect();
-        Ok(Snapshot{rate:self.rate,channels:self.channels,bytes})
+        Ok(Snapshot{rate:self.rate,channels:self.channels,bytes:snapshot_bytes(&history.blocks,self.rate,self.channels,start,end)})
     }
+}
+
+fn snapshot_bytes(blocks:&VecDeque<Block>,rate:u32,channels:u16,start:Instant,end:Instant)->Vec<u8>{
+    let frames=(end.saturating_duration_since(start).as_secs_f64()*rate as f64).round() as usize;
+    let total_samples=frames.saturating_mul(channels as usize);
+    // Write directly into a single s16le byte buffer instead of building a full Vec<i16>
+    // and then allocating a second full Vec<u8> (which doubled peak RAM up to ~232 MB).
+    let mut bytes=vec![0u8;total_samples.saturating_mul(2)];
+    for block in blocks{
+        let duration=Duration::from_secs_f64(block.samples.len() as f64/channels as f64/rate as f64);
+        let begin=block.end.checked_sub(duration).unwrap_or(block.end);
+        if block.end<=start||begin>=end{continue;}
+        let source=if begin<start{(start.duration_since(begin).as_secs_f64()*rate as f64).round() as usize*channels as usize}else{0};
+        let target=if begin>start{(begin.duration_since(start).as_secs_f64()*rate as f64).round() as usize*channels as usize}else{0};
+        let count=block.samples.len().saturating_sub(source).min(total_samples.saturating_sub(target));
+        if count>0{
+            let src=&block.samples[source..source+count];
+            let dst=&mut bytes[target*2..(target+count)*2];
+            #[cfg(target_endian="little")]
+            {
+                // SAFETY: i16 has no padding bytes and native endianness matches s16le.
+                let raw=unsafe{std::slice::from_raw_parts(src.as_ptr().cast::<u8>(),count*2)};
+                dst.copy_from_slice(raw);
+            }
+            #[cfg(not(target_endian="little"))]
+            {
+                for (sample,out) in src.iter().zip(dst.chunks_exact_mut(2)){
+                    out.copy_from_slice(&sample.to_le_bytes());
+                }
+            }
+        }
+    }
+    bytes
 }
 
 #[cfg(test)]
@@ -89,5 +110,16 @@ mod tests{
         let history=Mutex::new(History{blocks:VecDeque::from([Block{end:Instant::now()-Duration::from_secs(20),samples:vec![1;10]}]),error:String::new()});
         push(&[0.5f32;4],|v|v,&history,Duration::from_secs(10));
         let history=history.lock().unwrap();assert_eq!(history.blocks.len(),1);assert_eq!(history.blocks[0].samples,vec![16384;4]);
+    }
+    #[test]fn snapshot_writes_single_little_endian_buffer_with_silence_gaps(){
+        let now=Instant::now();
+        let start=now-Duration::from_millis(4);
+        let blocks=VecDeque::from([
+            Block{end:start+Duration::from_millis(2),samples:vec![100,-200,300,-400]},
+            Block{end:now,samples:vec![500,-600]},
+        ]);
+        let bytes=snapshot_bytes(&blocks,1000,2,start,now);
+        let expected:Vec<u8>=[100i16,-200,300,-400,0,0,500,-600].into_iter().flat_map(i16::to_le_bytes).collect();
+        assert_eq!(bytes,expected);
     }
 }

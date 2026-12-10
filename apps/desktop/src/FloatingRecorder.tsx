@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -36,32 +36,82 @@ export default function FloatingRecorder() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const syncRegionRef = useRef<((withSettle?: boolean) => void) | null>(null);
   const scale = settings?.recorderScale ?? .85;
   useEffect(() => { if(native) void invoke('recorder_size',{scale}).catch(e=>setError(String(e))); },[scale]);
   useEffect(() => {
     if(!native)return;
-    let pending=false; let disposed=false; let previous='';let dirty=false;let last=0;let settlingUntil=0;let timer:ReturnType<typeof setTimeout>|undefined;
+    let pending=false; let disposed=false; let previous=''; let dirty=false; let last=0;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    let settleTimer:ReturnType<typeof setTimeout>|undefined;
+    let lateSettleTimer:ReturnType<typeof setTimeout>|undefined;
+    const clearTimers=()=>{
+      clearTimeout(timer); timer=undefined;
+      clearTimeout(settleTimer); settleTimer=undefined;
+      clearTimeout(lateSettleTimer); lateSettleTimer=undefined;
+    };
     const refresh=async()=>{
       timer=undefined;
       if(disposed||document.hidden)return;
-      if(pending){dirty=true;return;}dirty=false;last=performance.now();
+      if(pending){dirty=true;return;}
+      dirty=false; last=performance.now();
       const rects=Array.from(document.querySelectorAll('[data-hit], [data-slot="folder-card"], .glass-control:not([disabled]), .float-actions button, .float-error, .float-cancel'))
         .map(el=>el.getBoundingClientRect()).filter(r=>r.width>0&&r.height>0).map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));
       const signature=JSON.stringify(rects.map(r=>[r.x,r.y,r.width,r.height].map(Math.round)));
-      if(signature===previous||!rects.length){if(performance.now()<settlingUntil)schedule();return;} pending=true;
-      try{await invoke('recorder_region',{rects});previous=signature;}catch(e){if(!disposed)setError(String(e));}finally{pending=false;if(dirty||performance.now()<settlingUntil)schedule();}
+      if(signature===previous||!rects.length)return;
+      pending=true;
+      try{await invoke('recorder_region',{rects});previous=signature;}
+      catch(e){if(!disposed)setError(String(e));}
+      finally{pending=false;if(dirty)schedule();}
     };
-    const schedule=()=>{if(disposed||document.hidden||timer!==undefined)return;timer=setTimeout(refresh,Math.max(0,50-(performance.now()-last)));};
-    const changed=()=>{if(document.hidden){previous='';return;}settlingUntil=performance.now()+300;schedule();};
-    const shown=()=>{previous='';settlingUntil=performance.now()+400;schedule();};
+    const schedule=()=>{
+      if(disposed||document.hidden||timer!==undefined)return;
+      timer=setTimeout(refresh,Math.max(0,50-(performance.now()-last)));
+    };
+    const trigger=(withSettle=false)=>{
+      if(disposed)return;
+      if(document.hidden){previous='';clearTimers();return;}
+      schedule();
+      if(withSettle){
+        clearTimeout(settleTimer);
+        settleTimer=setTimeout(()=>{settleTimer=undefined;schedule();},220);
+        clearTimeout(lateSettleTimer);
+        lateSettleTimer=setTimeout(()=>{lateSettleTimer=undefined;schedule();},520);
+      }
+    };
+    const shown=()=>{previous='';trigger(true);};
     const root=document.querySelector('.floating-recorder')!;
-    const observer=new MutationObserver(changed);observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['style','class','disabled','data-phase']});
-    const resize=new ResizeObserver(changed);resize.observe(root);
-    root.addEventListener('transitionend',changed);root.addEventListener('animationend',changed);
-    window.addEventListener('resize',changed);document.addEventListener('visibilitychange',changed);changed();
+    let observedRig:Element|null=null;
+    const styleObserver=new MutationObserver(()=>trigger(false));
+    styleObserver.observe(root,{attributes:true,attributeFilter:['style']});
+    const attachRig=()=>{
+      const rig=root.querySelector('.float-rig');
+      if(rig&&rig!==observedRig){
+        observedRig=rig;
+        styleObserver.observe(rig,{attributes:true,attributeFilter:['style']});
+      }
+    };
+    attachRig();
+    // Observe structural/state changes only (never subtree `style`, which Framer Motion mutates at 60 fps).
+    const observer=new MutationObserver(()=>{attachRig();trigger(true);});
+    observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['class','disabled','data-phase','data-open','data-placement','data-artwork']});
+    const resize=new ResizeObserver(()=>trigger(false));resize.observe(root);
+    const onResize=()=>trigger(false);
+    const onVisibility=()=>trigger(true);
+    window.addEventListener('resize',onResize);document.addEventListener('visibilitychange',onVisibility);
+    syncRegionRef.current=trigger;
+    trigger(true);
     const unlistenShown=listen('recorder-shown',shown).catch(()=>undefined);
-    return()=>{disposed=true;clearTimeout(timer);observer.disconnect();resize.disconnect();root.removeEventListener('transitionend',changed);root.removeEventListener('animationend',changed);window.removeEventListener('resize',changed);document.removeEventListener('visibilitychange',changed);void unlistenShown.then(off=>off?.());};
+    return()=>{
+      disposed=true;syncRegionRef.current=null;clearTimers();
+      observer.disconnect();styleObserver.disconnect();resize.disconnect();
+      window.removeEventListener('resize',onResize);document.removeEventListener('visibilitychange',onVisibility);
+      void unlistenShown.then(off=>off?.());
+    };
   },[]);
+  useEffect(() => {
+    syncRegionRef.current?.(true);
+  }, [state.phase, open, scale, settings?.placement, settings?.dictationArtwork, Boolean(error || state.error)]);
   const recording = ['recording', 'paused'].includes(state.phase);
   useEffect(() => {
     let disposed = false; let refreshed = 0;
@@ -83,7 +133,7 @@ export default function FloatingRecorder() {
   }, [state.phase]);
   useEffect(() => {
     if (!recording) { setOpen(false); return; }
-    const timer = setTimeout(() => setOpen(true), 160); return () => clearTimeout(timer);
+    const timer = setTimeout(() => setOpen(true), 40); return () => clearTimeout(timer);
   }, [recording]);
   useEffect(() => setCopied(false), [state.text]);
   async function run(command: string, args?: Record<string, unknown>) {

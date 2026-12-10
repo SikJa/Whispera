@@ -487,7 +487,7 @@ export function useEdgeHover(): void {
             edgeHintFired = false
           }
 
-          const isHoverEnabled = state.settings.hoverActivation ?? true
+          const isHoverEnabled = state.settings.hoverActivation ?? false
 
           if (inEdgeNear && !inZone && !state.open && isHoverEnabled && (state.settings.showEdgeLocationHint ?? false)) {
             triggerEdgeHint()
@@ -555,7 +555,7 @@ export function useEdgeHover(): void {
             edgeHintFired = false
           }
 
-          const isHoverEnabled = state.settings.hoverActivation ?? true
+          const isHoverEnabled = state.settings.hoverActivation ?? false
 
           if (inEdgeNear && !inZone && !state.open && isHoverEnabled && (state.settings.showEdgeLocationHint ?? false)) {
             triggerEdgeHint()
@@ -617,7 +617,7 @@ export function useEdgeHover(): void {
             edgeHintFired = false
           }
 
-          const isHoverEnabled = state.settings.hoverActivation ?? true
+          const isHoverEnabled = state.settings.hoverActivation ?? false
 
           if (inEdgeNear && !inZone && !state.open && isHoverEnabled && (state.settings.showEdgeLocationHint ?? false)) {
             triggerEdgeHint()

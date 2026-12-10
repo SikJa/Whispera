@@ -91,7 +91,7 @@
   border: 1px solid var(--swift-border);
   background: var(--tabs-bar-bg);
 }
-.desktop-app .t-tab {
+.t-tabs .t-tab {
   position: relative;
   appearance: none;
   border: 0 !important;
@@ -110,8 +110,8 @@
   cursor: pointer;
   transition: color var(--tabs-dur) var(--tabs-ease);
 }
-.desktop-app .t-tab:hover,
-.desktop-app .t-tab[aria-selected="true"] {
+.t-tabs .t-tab:hover,
+.t-tabs .t-tab[aria-selected="true"] {
   color: var(--tabs-text-active);
 }
 .t-tabs-pill {
@@ -322,7 +322,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .t-tabs-pill, .desktop-app .t-tab, .t-panel-reveal, .desktop-app-modal .transcript-modal {
+  .t-tabs-pill, .t-tabs .t-tab, .t-panel-reveal, .desktop-app-modal .transcript-modal {
     transition: none !important;
     animation: none !important;
   }

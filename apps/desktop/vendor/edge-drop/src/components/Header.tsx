@@ -1,11 +1,9 @@
 import { useStore } from '../store/appStore'
 import RubberSegment from './RubberSegment'
-import { GearIcon, CloseIcon, InfoIcon, ClockIcon, TypeIcon, LinkIcon, ImageIcon, FilesIcon, PaletteIcon, EmojiSmileIcon } from './icons'
+import { GearIcon, CloseIcon, InfoIcon, ClockIcon, TypeIcon, LinkIcon, ImageIcon, FilesIcon, PaletteIcon } from './icons'
 import { playButtonClickSound } from '../lib/soundEffects'
-import { loadEmojiCatalog } from '../lib/emoji/load'
 import { ShelfSearch } from './ShelfSearch'
 import { Film } from 'lucide-react'
-import { EmojiCategoryBar } from './EmojiCategoryBar'
 
 import { useTranslation } from '../i18n'
 import { ClearMenu } from './ClearMenu'
@@ -131,9 +129,7 @@ export function Header({ isHorizontal = false, itemCount, clearProps }: HeaderPr
               if (val === 'emoji') setEmojiOpen(true)
               else setTypeFilter(val as TypeFilter)
             }}
-            onHoverItem={(val) => {
-              if (val === 'emoji') void loadEmojiCatalog()
-            }}
+            onHoverItem={() => {}}
             trackColor="#141414"
             thumbColor="#ffffff"
             textColor="rgba(255, 255, 255, 0.72)"
@@ -231,9 +227,7 @@ export function Header({ isHorizontal = false, itemCount, clearProps }: HeaderPr
         </div>
       )}
       {isHorizontal && !settingsOpen && emojiOpen && (
-        <div className="header-search header-search-center">
-          <EmojiCategoryBar isHorizontal={true} />
-        </div>
+        <div className="header-search header-search-center" />
       )}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, paddingRight: 2, position: 'relative', zIndex: 260 }}>
         {isHorizontal && clearProps && !settingsOpen && (

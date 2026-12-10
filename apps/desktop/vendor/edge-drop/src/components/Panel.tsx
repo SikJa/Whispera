@@ -8,14 +8,13 @@
  * transparent and click-through.
  */
 import { motion, AnimatePresence } from 'framer-motion'
-import { useEffect, useRef, useState, useMemo } from 'react'
+import { useEffect, useRef, useState, useMemo, lazy, Suspense } from 'react'
 import { useStore } from '../store/appStore'
 import { PANEL_LEAVE_EVENT, PANEL_ENTER_EVENT } from '../hooks/useEdgeHover'
 import { Header } from './Header'
 import { ShelfSearch } from './ShelfSearch'
 import { ItemList } from './ItemList'
-import { EmojiPicker } from './EmojiPicker'
-import { Settings } from './Settings'
+const Settings = lazy(() => import('./Settings').then(m => ({ default: m.Settings })))
 import { ToastStack } from './Toast'
 import { ClearMenu } from './ClearMenu'
 import { PreviewFlyout } from './PreviewFlyout'
@@ -508,7 +507,7 @@ export function Panel() {
                   }}
                   aria-hidden={!emojiOpen}
                 >
-                  {emojiMounted ? <EmojiPicker active={emojiOpen} isHorizontal={isHorizontal} /> : null}
+                  {emojiMounted ? null : null}
                 </div>
               </div>
               {!isHorizontal && (
@@ -546,7 +545,7 @@ export function Panel() {
                   transition={settings.reduceMotion ? { duration: 0.01 } : { type: 'spring', stiffness: 500, damping: 32, mass: 0.5 }}
                   style={{ gridArea: '1 / 1 / 2 / 2', display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' }}
                 >
-                  <Settings isHorizontal={isHorizontal} />
+                  <Suspense fallback={null}><Settings isHorizontal={isHorizontal} /></Suspense>
                 </motion.div>
               )}
             </AnimatePresence>

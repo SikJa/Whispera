@@ -31,7 +31,7 @@ try {
     await page.evaluate(()=>window.emitNative('screen-editor-drag',window.editorContext.id));
     await page.getByRole('dialog',{name:'Color del trazo',exact:true}).waitFor({state:'detached'});
     await page.evaluate(()=>window.emitNative('screen-editor-reset',{...window.editorContext,id:'next-session'}));
-    await page.waitForFunction(()=>document.querySelector('.capture-toolbar')?.dataset.session==='next-session');
+    await page.waitForFunction(()=>document.querySelector('.arch-dock')?.dataset.session==='next-session');
     await page.close();
   }
   console.log('PASS: video and parallel image toolbars ignore foreign reset, feedback, hide and drag events while accepting their own. IPC mocked.');

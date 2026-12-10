@@ -300,7 +300,21 @@ export function ItemList() {
     stopScrolling()
   }
 
-  const filterKey = `${typeFilter}:${query}`
+  const [visibleLimit, setVisibleLimit] = useState(40)
+  useEffect(() => {
+    setVisibleLimit(40)
+  }, [typeFilter, query])
+  const handleListScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    handleScroll(e)
+    const el = e.currentTarget
+    const nearEnd = isHorizontal
+      ? el.scrollLeft + el.clientWidth >= el.scrollWidth - 280
+      : el.scrollTop + el.clientHeight >= el.scrollHeight - 280
+    if (nearEnd && visibleLimit < recent.length) {
+      setVisibleLimit((n) => Math.min(recent.length, n + 40))
+    }
+  }
+  const shownRecent = recent.length > visibleLimit ? recent.slice(0, visibleLimit) : recent
 
   return (
     <div
@@ -309,18 +323,12 @@ export function ItemList() {
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeaveOrDrop}
       onDrop={handleDragLeaveOrDrop}
-      onScroll={handleScroll}
+      onScroll={handleListScroll}
     >
       {total === 0 ? (
         <EmptyState filtered={query.trim().length > 0} />
       ) : (
-        <motion.div
-          key={filterKey}
-          className="list-stack"
-          initial={{ opacity: 0.45 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.12, ease: [0.22, 1, 0.36, 1] }}
-        >
+        <div className="list-stack">
           {pinned.length > 0 && (
             <section className="pinned-section">
               <div
@@ -371,12 +379,12 @@ export function ItemList() {
                   <span className="recent-label-text">{t('item.recent')}</span>
                 </div>
               )}
-              {recent.map((it) => (
+              {shownRecent.map((it) => (
                 <ClipboardItemCard key={it.id} item={it} />
               ))}
             </section>
           )}
-        </motion.div>
+        </div>
       )}
 
       <AnimatePresence>

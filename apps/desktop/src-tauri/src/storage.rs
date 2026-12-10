@@ -1,8 +1,29 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Mutex};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+};
 
 pub struct Store(pub Mutex<Connection>);
+
+static HOTKEY_CONFIG_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+pub fn hotkey_config_generation() -> u64 {
+    HOTKEY_CONFIG_GENERATION.load(Ordering::Acquire)
+}
+
+fn note_kv_change(key: &str) {
+    if matches!(
+        key,
+        "settings" | "screen_preferences" | "replay_preferences" | "library_settings"
+    ) {
+        HOTKEY_CONFIG_GENERATION.fetch_add(1, Ordering::Release);
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -235,6 +256,7 @@ impl Store {
                 params![key, json],
             )
             .map_err(|e| e.to_string())?;
+        note_kv_change(key);
         Ok(())
     }
     pub fn put_many(&self, values: &[(&str, serde_json::Value)]) -> Result<(), String> {
@@ -246,7 +268,16 @@ impl Store {
                 params![key, value.to_string()],
             ).map_err(|e| e.to_string())?;
         }
-        transaction.commit().map_err(|e| e.to_string())
+        transaction.commit().map_err(|e| e.to_string())?;
+        for (key, _) in values {
+            note_kv_change(key);
+        }
+        Ok(())
+    }
+    pub fn shrink_memory(&self) {
+        if let Ok(conn) = self.0.try_lock() {
+            let _ = conn.execute_batch("PRAGMA shrink_memory; PRAGMA wal_checkpoint(PASSIVE);");
+        }
     }
     pub fn history(&self) -> Result<Vec<Transcript>, String> {
         let conn = self.0.lock().map_err(|_| "Base de datos ocupada")?;
@@ -405,5 +436,15 @@ mod tests {
         let s = Store::open(Path::new(":memory:")).unwrap();
         s.append("Texto de prueba").unwrap();
         assert_eq!(s.history().unwrap()[0].text, "Texto de prueba");
+    }
+    #[test]
+    fn shrink_memory_and_hotkey_generation_tracking() {
+        let s = Store::open(Path::new(":memory:")).unwrap();
+        let before = hotkey_config_generation();
+        s.put("unrelated", &true).unwrap();
+        assert_eq!(hotkey_config_generation(), before);
+        s.put("settings", &Settings::default()).unwrap();
+        assert!(hotkey_config_generation() > before);
+        s.shrink_memory();
     }
 }

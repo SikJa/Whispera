@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { Scissors, ClipboardList, Copy, File, FolderOpen, Image, Link, Pencil, Pin, PinOff, RefreshCw, Search, Trash2, Type, Video } from 'lucide-react';
+import { listen } from '@tauri-apps/api/event';
 import { native } from './client';
 
 type LibraryImage = { imageId: string; width?: number; height?: number };
@@ -75,13 +76,19 @@ export default function LibraryBrowser() {
     mounted.current = true;
     void refresh(true);
     const update = () => { if (document.visibilityState === 'visible') void refresh(); };
-    const timer = native ? window.setInterval(update, 3000) : undefined;
+    let unlisten: (() => void) | undefined;
+    if (native) {
+      void listen('library-changed', update).then(fn => {
+        if (mounted.current) unlisten = fn;
+        else fn();
+      }).catch(() => {});
+    }
     window.addEventListener('focus', update);
     document.addEventListener('visibilitychange', update);
     return () => {
       mounted.current = false;
       sequence.current++;
-      window.clearInterval(timer);
+      unlisten?.();
       window.removeEventListener('focus', update);
       document.removeEventListener('visibilitychange', update);
     };

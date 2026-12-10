@@ -2,13 +2,89 @@ use crate::{library, storage::Store};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     fs,
     io::Cursor,
     path::{Path, PathBuf},
     process::Command,
+    sync::{Condvar, Mutex, OnceLock},
 };
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
-static PREVIEW_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const MAX_CONCURRENT_PREVIEWS: usize = 2;
+
+static AUTHORIZED_CACHE: OnceLock<Mutex<Option<HashSet<String>>>> = OnceLock::new();
+
+fn authorized_cache() -> &'static Mutex<Option<HashSet<String>>> {
+    AUTHORIZED_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+pub(crate) fn sync_authorized(items: &[Value]) {
+    let mut set = HashSet::new();
+    for item in items {
+        for path in library::paths(&item["data"]) {
+            set.insert(path.to_string_lossy().into_owned());
+        }
+    }
+    if let Ok(mut guard) = authorized_cache().lock() {
+        *guard = Some(set);
+    }
+}
+
+struct PreviewLimiter {
+    state: Mutex<PreviewState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct PreviewState {
+    active: usize,
+    in_flight: HashSet<PathBuf>,
+}
+
+static PREVIEW_LIMITER: OnceLock<PreviewLimiter> = OnceLock::new();
+
+fn preview_limiter() -> &'static PreviewLimiter {
+    PREVIEW_LIMITER.get_or_init(|| PreviewLimiter {
+        state: Mutex::new(PreviewState::default()),
+        cv: Condvar::new(),
+    })
+}
+
+struct PreviewPermit {
+    key: PathBuf,
+}
+
+impl Drop for PreviewPermit {
+    fn drop(&mut self) {
+        let limiter = preview_limiter();
+        let mut state = limiter.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.in_flight.remove(&self.key);
+        state.active = state.active.saturating_sub(1);
+        limiter.cv.notify_all();
+    }
+}
+
+fn acquire_preview(key: PathBuf) -> Result<PreviewPermit, String> {
+    let limiter = preview_limiter();
+    let mut state = limiter.state.lock().map_err(|_| "Miniatura ocupada")?;
+    while state.in_flight.contains(&key) || state.active >= MAX_CONCURRENT_PREVIEWS {
+        state = limiter.cv.wait(state).map_err(|_| "Miniatura ocupada")?;
+    }
+    state.in_flight.insert(key.clone());
+    state.active += 1;
+    Ok(PreviewPermit { key })
+}
+
+fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let temp = target.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+    fs::write(&temp, bytes).map_err(|e| e.to_string())?;
+    if let Err(err) = fs::rename(&temp, target) {
+        let _ = fs::remove_file(&temp);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
 
 pub fn is_video(path: &Path) -> bool {
     matches!(
@@ -21,15 +97,23 @@ pub fn is_video(path: &Path) -> bool {
     )
 }
 fn authorized(app: &tauri::AppHandle, path: &Path) -> Result<(), String> {
-    if library::rows(&app.state::<Store>())?
-        .iter()
-        .any(|i| library::paths(&i["data"]).contains(&path.to_path_buf()))
-        && path.is_file()
-    {
-        Ok(())
-    } else {
-        Err("Archivo fuera de la biblioteca".into())
+    if !path.is_file() {
+        return Err("Archivo fuera de la biblioteca".into());
     }
+    let key = path.to_string_lossy();
+    if let Ok(guard) = authorized_cache().lock() {
+        if guard.as_ref().is_some_and(|set| set.contains(key.as_ref())) {
+            return Ok(());
+        }
+    }
+    let items = library::rows(&app.state::<Store>())?;
+    sync_authorized(&items);
+    if let Ok(guard) = authorized_cache().lock() {
+        if guard.as_ref().is_some_and(|set| set.contains(key.as_ref())) {
+            return Ok(());
+        }
+    }
+    Err("Archivo fuera de la biblioteca".into())
 }
 pub(crate) fn duration(stderr: &str) -> Option<f64> {
     let time = stderr.split("Duration: ").nth(1)?.split(',').next()?;
@@ -57,14 +141,25 @@ fn cache_path(app: &tauri::AppHandle, path: &Path) -> Result<PathBuf, String> {
 }
 pub(crate) fn info(app: &tauri::AppHandle, path: &Path) -> Result<Value, String> {
     authorized(app, path)?;
-    let _guard = PREVIEW_GATE.lock().map_err(|_| "Miniatura ocupada")?;
     app.asset_protocol_scope()
         .allow_file(path)
         .map_err(|e| e.to_string())?;
     let poster = cache_path(app, path)?;
     let metadata = poster.with_extension("json");
+    // Fast path: cached previews never wait on another video's ffmpeg run.
+    if poster.exists() && metadata.exists() {
+        if let Ok(bytes) = fs::read(&metadata) {
+            if let Ok(result) = serde_json::from_slice::<Value>(&bytes) {
+                app.asset_protocol_scope()
+                    .allow_file(&poster)
+                    .map_err(|e| e.to_string())?;
+                return Ok(result);
+            }
+        }
+    }
+    let _permit = acquire_preview(poster.clone())?;
     let result = if poster.exists() && metadata.exists() {
-        serde_json::from_slice::<Value>(&fs::read(metadata).map_err(|e| e.to_string())?)
+        serde_json::from_slice::<Value>(&fs::read(&metadata).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?
     } else {
         if !is_video(path) {
@@ -81,11 +176,10 @@ pub(crate) fn info(app: &tauri::AppHandle, path: &Path) -> Result<Value, String>
                 .save(&poster)
                 .map_err(|e| e.to_string())?;
             let result = json!({"previewPath":poster,"video":false});
-            fs::write(
+            write_atomic(
                 &metadata,
-                serde_json::to_vec(&result).map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
+                &serde_json::to_vec(&result).map_err(|e| e.to_string())?,
+            )?;
             app.asset_protocol_scope()
                 .allow_file(&poster)
                 .map_err(|e| e.to_string())?;
@@ -128,11 +222,10 @@ pub(crate) fn info(app: &tauri::AppHandle, path: &Path) -> Result<Value, String>
             return Err("No se pudo generar la miniatura del video".into());
         }
         let result = json!({"previewPath":poster,"duration":duration(&String::from_utf8_lossy(&output.stderr)),"video":true});
-        fs::write(
-            metadata,
-            serde_json::to_vec(&result).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        write_atomic(
+            &metadata,
+            &serde_json::to_vec(&result).map_err(|e| e.to_string())?,
+        )?;
         result
     };
     app.asset_protocol_scope()
@@ -367,6 +460,7 @@ pub async fn library_media_export(
         let path = dir.join(format!("Whispera-{}.png", uuid::Uuid::new_v4()));
         fs::write(&path, bytes).map_err(|e| e.to_string())?;
         library::remember_file(&app.state::<Store>(), &path)?;
+        let _ = tauri::Emitter::emit(&app, "library-changed", ());
         use tauri_plugin_clipboard_manager::ClipboardExt;
         app.clipboard()
             .write_image(&tauri::image::Image::new_owned(

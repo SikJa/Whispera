@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Condvar, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -47,6 +47,7 @@ enum Command {
 pub struct Recorder {
     tx: mpsc::Sender<Command>,
     pub state: Arc<Mutex<RecordingState>>,
+    pub(crate) signal: Arc<(Mutex<u64>, Condvar)>,
     pub root: PathBuf,
 }
 struct Capture {
@@ -61,6 +62,14 @@ struct Capture {
     samples: u64,
     synced: Instant,
     paused: Arc<AtomicBool>,
+    scratch: Vec<u8>,
+}
+
+pub(crate) fn notify_signal(signal: &(Mutex<u64>, Condvar)) {
+    let (lock, cvar) = signal;
+    let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *seq = seq.wrapping_add(1);
+    cvar.notify_all();
 }
 
 // Bound by audio duration, not by the device's variable callback block size.
@@ -152,13 +161,20 @@ impl Recorder {
             phase: "idle".into(),
             ..Default::default()
         }));
+        let signal = Arc::new((Mutex::new(0u64), Condvar::new()));
         let view = state.clone();
+        let wake = signal.clone();
         let dir = root.clone();
         std::thread::Builder::new()
             .name("whispera-audio".into())
-            .spawn(move || worker(rx, view, dir))
+            .spawn(move || worker(rx, view, wake, dir))
             .map_err(|e| e.to_string())?;
-        Ok(Self { tx, state, root })
+        Ok(Self {
+            tx,
+            state,
+            signal,
+            root,
+        })
     }
     fn request(&self, make: impl FnOnce(Reply) -> Command) -> Result<String, String> {
         let (tx, rx) = mpsc::channel();
@@ -181,9 +197,34 @@ impl Recorder {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
     pub fn change(&self, f: impl FnOnce(&mut RecordingState)) {
-        f(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()));
+        {
+            f(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()));
+        }
+        notify_signal(&self.signal);
+    }
+    pub(crate) fn notify(&self) {
+        notify_signal(&self.signal);
     }
 }
+
+// Defeats a cpal 0.16.0 Windows bug where cpal passes GetCurrentThreadId()
+// instead of GetCurrentThread() to SetThreadPriority, leaving the WASAPI
+// capture callback thread at normal priority and vulnerable to CPU stalls.
+#[cfg(target_os = "windows")]
+#[inline]
+fn boost_cpal_callback_thread(boosted: &AtomicBool) {
+    if !boosted.load(Ordering::Relaxed) && !boosted.swap(true, Ordering::Relaxed) {
+        unsafe {
+            use windows::Win32::System::Threading::{
+                GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+            };
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        }
+    }
+}
+#[cfg(not(target_os = "windows"))]
+#[inline]
+fn boost_cpal_callback_thread(_boosted: &AtomicBool) {}
 fn send_samples<T: Copy>(
     data: &[T],
     channels: usize,
@@ -211,26 +252,81 @@ pub fn input_devices() -> Vec<String> {
         .unwrap_or_default()
 }
 // An empty or unplugged choice falls back to the system default microphone.
-fn input_device(preferred: &str) -> Option<cpal::Device> {
+// Avoids scanning every COM device property store on hotkey start when the
+// default mic matches or a previously resolved device is already cached.
+fn resolve_input_device(
+    preferred: &str,
+    cached: &mut Option<(String, cpal::Device)>,
+) -> Option<cpal::Device> {
     let host = cpal::default_host();
-    (!preferred.is_empty())
-        .then(|| host.input_devices().ok()?.find(|device| device.name().is_ok_and(|name| name == preferred)))
-        .flatten()
-        .or_else(|| host.default_input_device())
+    if preferred.is_empty() {
+        *cached = None;
+        return host.default_input_device();
+    }
+    let default = host.default_input_device();
+    if default
+        .as_ref()
+        .is_some_and(|d| d.name().ok().as_deref() == Some(preferred))
+    {
+        if let Some(dev) = default {
+            *cached = Some((preferred.to_owned(), dev.clone()));
+            return Some(dev);
+        }
+        return None;
+    }
+    if let Some(found) = host
+        .input_devices()
+        .ok()
+        .and_then(|mut devices| devices.find(|d| d.name().is_ok_and(|name| name == preferred)))
+    {
+        *cached = Some((preferred.to_owned(), found.clone()));
+        return Some(found);
+    }
+    *cached = None;
+    default
 }
 // A microphone that fails to open leaves no audio to recover; do not leave an
 // empty session folder behind, since retention only removes finished sessions.
-fn begin(root: &Path, preferred: &str) -> Result<Capture, String> {
+fn begin(
+    root: &Path,
+    preferred: &str,
+    cached: &mut Option<(String, cpal::Device)>,
+) -> Result<Capture, String> {
+    crate::permissions::ensure_microphone()?;
+    if !preferred.is_empty() {
+        if let Some(device) = cached
+            .as_ref()
+            .filter(|(name, _)| name == preferred)
+            .map(|(_, dev)| dev.clone())
+        {
+            let mut created = None;
+            match open_capture_with_device(root, &device, &mut created) {
+                Ok(capture) => return Ok(capture),
+                Err(_) => {
+                    if let Some(dir) = created {
+                        let _ = fs::remove_dir_all(dir);
+                    }
+                    *cached = None;
+                }
+            }
+        }
+    }
+    let device = resolve_input_device(preferred, cached).ok_or("No hay microfono disponible")?;
     let mut created = None;
-    let result = open_capture(root, preferred, &mut created);
+    let result = open_capture_with_device(root, &device, &mut created);
     if let (Err(_), Some(dir)) = (&result, created) {
         let _ = fs::remove_dir_all(dir);
     }
+    if result.is_err() {
+        *cached = None;
+    }
     result
 }
-fn open_capture(root: &Path, preferred: &str, created: &mut Option<PathBuf>) -> Result<Capture, String> {
-    crate::permissions::ensure_microphone()?;
-    let device = input_device(preferred).ok_or("No hay microfono disponible")?;
+fn open_capture_with_device(
+    root: &Path,
+    device: &cpal::Device,
+    created: &mut Option<PathBuf>,
+) -> Result<Capture, String> {
     let config = device
         .default_input_config()
         .map_err(|e| format!("No se pudo abrir el microfono: {e}"))?;
@@ -253,26 +349,34 @@ fn open_capture(root: &Path, preferred: &str, created: &mut Option<PathBuf>) -> 
         err.fail(format!("El microfono interrumpio la captura: {e}"));
     };
     let cfg: cpal::StreamConfig = config.clone().into();
+    let boosted = AtomicBool::new(false);
     // Open and start the microphone stream before touching disk so the user's
-    // first syllable buffers in memory while session.json syncs.
+    // first syllable buffers in memory while session.json is created.
     let stream =
         match config.sample_format() {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 &cfg,
-                move |data: &[f32], _| send_samples(data, channels, |x| x, &f, &p),
+                move |data: &[f32], _| {
+                    boost_cpal_callback_thread(&boosted);
+                    send_samples(data, channels, |x| x, &f, &p);
+                },
                 error,
                 None,
             ),
             cpal::SampleFormat::I16 => device.build_input_stream(
                 &cfg,
-                move |data: &[i16], _| send_samples(data, channels, |x| x as f32 / 32768., &f, &p),
+                move |data: &[i16], _| {
+                    boost_cpal_callback_thread(&boosted);
+                    send_samples(data, channels, |x| x as f32 / 32768., &f, &p);
+                },
                 error,
                 None,
             ),
             cpal::SampleFormat::U16 => device.build_input_stream(
                 &cfg,
                 move |data: &[u16], _| {
-                    send_samples(data, channels, |x| (x as f32 - 32768.) / 32768., &f, &p)
+                    boost_cpal_callback_thread(&boosted);
+                    send_samples(data, channels, |x| (x as f32 - 32768.) / 32768., &f, &p);
                 },
                 error,
                 None,
@@ -280,13 +384,19 @@ fn open_capture(root: &Path, preferred: &str, created: &mut Option<PathBuf>) -> 
             // Some USB and studio interfaces only expose 32-bit or 64-bit formats.
             cpal::SampleFormat::I32 => device.build_input_stream(
                 &cfg,
-                move |data: &[i32], _| send_samples(data, channels, |x| x as f32 / 2_147_483_648., &f, &p),
+                move |data: &[i32], _| {
+                    boost_cpal_callback_thread(&boosted);
+                    send_samples(data, channels, |x| x as f32 / 2_147_483_648., &f, &p);
+                },
                 error,
                 None,
             ),
             cpal::SampleFormat::F64 => device.build_input_stream(
                 &cfg,
-                move |data: &[f64], _| send_samples(data, channels, |x| x as f32, &f, &p),
+                move |data: &[f64], _| {
+                    boost_cpal_callback_thread(&boosted);
+                    send_samples(data, channels, |x| x as f32, &f, &p);
+                },
                 error,
                 None,
             ),
@@ -306,7 +416,8 @@ fn open_capture(root: &Path, preferred: &str, created: &mut Option<PathBuf>) -> 
         sample_rate: rate,
         created_at: chrono::Utc::now().to_rfc3339(),
     };
-    write_new(
+    // Flush without blocking start on a synchronous disk/AV sync_all() barrier.
+    write_new_fast(
         &dir.join("session.json"),
         &serde_json::to_vec(&manifest).map_err(|e| e.to_string())?,
     )?;
@@ -324,6 +435,7 @@ fn open_capture(root: &Path, preferred: &str, created: &mut Option<PathBuf>) -> 
         samples: 0,
         synced: Instant::now(),
         paused,
+        scratch: Vec::with_capacity(4096),
     })
 }
 impl Capture {
@@ -341,9 +453,16 @@ impl Capture {
                 break;
             };
             self.input.queued.fetch_sub(data.len(), Ordering::Relaxed);
-            let bytes: Vec<u8> = data.iter().flat_map(|s| s.to_le_bytes()).collect();
+            self.scratch.clear();
+            let needed = data.len() * 2;
+            if self.scratch.capacity() < needed {
+                self.scratch.reserve(needed);
+            }
+            for &s in &data {
+                self.scratch.extend_from_slice(&s.to_le_bytes());
+            }
             self.file
-                .write_all(&bytes)
+                .write_all(&self.scratch)
                 .map_err(|e| format!("No se pudo guardar el audio: {e}"))?;
             self.samples += data.len() as u64;
             level = level.max(
@@ -368,8 +487,10 @@ impl Capture {
         let result = (|| {
             self.drain_blocks(view, usize::MAX)?;
             self.sync.finish()?;
+            // Flush to OS page cache without blocking stop on a synchronous sync_all()
+            // barrier; async background persistence performs durable sync_all().
             self.file
-                .sync_all()
+                .flush()
                 .map_err(|e| format!("No se pudo finalizar el audio en disco: {e}"))?;
             if let Ok(error) = self.faults.try_recv() {
                 return Err(error);
@@ -401,9 +522,15 @@ fn receive_command(rx: &mpsc::Receiver<Command>, capturing: bool) -> Result<Comm
     }
 }
 
-fn worker(rx: mpsc::Receiver<Command>, view: Arc<Mutex<RecordingState>>, root: PathBuf) {
+fn worker(
+    rx: mpsc::Receiver<Command>,
+    view: Arc<Mutex<RecordingState>>,
+    signal: Arc<(Mutex<u64>, Condvar)>,
+    root: PathBuf,
+) {
     crate::boost_current_thread();
     let mut capture: Option<Capture> = None;
+    let mut cached_device: Option<(String, cpal::Device)> = None;
     loop {
         if let Some(c) = capture.as_mut() {
             let result = c.drain(&view).and_then(|_| {
@@ -423,9 +550,12 @@ fn worker(rx: mpsc::Receiver<Command>, view: Arc<Mutex<RecordingState>>, root: P
                     }
                     record_capture_error(&dir, &error);
                 }
-                let mut s = view.lock().unwrap_or_else(|e| e.into_inner());
-                s.phase = "error".into();
-                s.error = format!("{error} El audio guardado esta en Recuperar.");
+                {
+                    let mut s = view.lock().unwrap_or_else(|e| e.into_inner());
+                    s.phase = "error".into();
+                    s.error = format!("{error} El audio guardado esta en Recuperar.");
+                }
+                notify_signal(&signal);
             }
         }
         match receive_command(&rx, capture.is_some()) {
@@ -434,7 +564,7 @@ fn worker(rx: mpsc::Receiver<Command>, view: Arc<Mutex<RecordingState>>, root: P
                     let _ = reply.send(Err("Ya estas grabando".into()));
                     continue;
                 }
-                match begin(&root, &device) {
+                match begin(&root, &device, &mut cached_device) {
                     Ok(c) => {
                         let id = c.dir.file_name().unwrap().to_string_lossy().into_owned();
                         *view.lock().unwrap_or_else(|e| e.into_inner()) = RecordingState {
@@ -442,6 +572,7 @@ fn worker(rx: mpsc::Receiver<Command>, view: Arc<Mutex<RecordingState>>, root: P
                             session: id.clone(),
                             ..Default::default()
                         };
+                        notify_signal(&signal);
                         capture = Some(c);
                         let _ = reply.send(Ok(id));
                     }
@@ -454,7 +585,9 @@ fn worker(rx: mpsc::Receiver<Command>, view: Arc<Mutex<RecordingState>>, root: P
                 if let Some(c) = capture.as_ref() {
                     let paused = !c.paused.load(Ordering::Relaxed);
                     c.paused.store(paused, Ordering::Relaxed);
-                    view.lock().unwrap_or_else(|e| e.into_inner()).phase = if paused { "paused" } else { "recording" }.into();
+                    view.lock().unwrap_or_else(|e| e.into_inner()).phase =
+                        if paused { "paused" } else { "recording" }.into();
+                    notify_signal(&signal);
                     let _ = reply.send(Ok(String::new()));
                 } else {
                     let _ = reply.send(Err("No hay grabacion activa".into()));
@@ -476,6 +609,7 @@ fn worker(rx: mpsc::Receiver<Command>, view: Arc<Mutex<RecordingState>>, root: P
                         }
                     }
                 }
+                notify_signal(&signal);
                 let _ = reply.send(result);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -487,6 +621,16 @@ fn worker(rx: mpsc::Receiver<Command>, view: Arc<Mutex<RecordingState>>, root: P
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
+}
+pub(crate) fn write_new_fast(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut f = File::options()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    f.write_all(bytes)
+        .and_then(|_| f.flush())
+        .map_err(|e| e.to_string())
 }
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut f = File::options()
@@ -534,7 +678,7 @@ pub fn recoveries(root: &Path) -> Result<Vec<Recovery>, String> {
     result.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     Ok(result)
 }
-fn encode_pcm16_mono_wav(rate: u32, pcm_le: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_pcm16_mono_wav(rate: u32, pcm_le: &[u8]) -> Vec<u8> {
     let data_len = pcm_le.len() as u32;
     let mut wav = Vec::with_capacity(44 + pcm_le.len());
     wav.extend_from_slice(b"RIFF");
@@ -852,6 +996,7 @@ mod tests {
             samples: 0,
             synced: Instant::now(),
             paused: Arc::new(AtomicBool::new(false)),
+            scratch: Vec::new(),
         };
         let view = Arc::new(Mutex::new(RecordingState::default()));
         capture.finish(&view).unwrap();
@@ -891,6 +1036,7 @@ mod tests {
                 stream: None, rx, input, faults, sync, file, dir: capture_dir,
                 rate: 48000, samples: 0, synced: Instant::now() - Duration::from_secs(2),
                 paused: Arc::new(AtomicBool::new(false)),
+                scratch: Vec::new(),
             };
             let result = capture.drain(&Arc::new(Mutex::new(RecordingState::default())));
             done_tx.send(result.map(|_| capture.samples)).unwrap();
@@ -923,6 +1069,7 @@ mod tests {
             samples: 0,
             synced: Instant::now(),
             paused: Arc::new(AtomicBool::new(false)),
+            scratch: Vec::new(),
         };
         assert!(capture
             .finish(&Arc::new(Mutex::new(RecordingState::default())))

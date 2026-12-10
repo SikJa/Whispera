@@ -11,7 +11,7 @@ use image::{
 pub(crate) mod macos;
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
     HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
@@ -164,17 +164,21 @@ pub struct FrozenFrame {
     preview: std::sync::OnceLock<Vec<u8>>,
 }
 impl FrozenFrame {
+    #[cfg(windows)]
+    pub(crate) fn region(&self) -> Region { self.region }
+    #[cfg(windows)]
+    pub(crate) fn bgra(&self) -> &[u8] { &self.bgra }
     /// Lossless preview for the selector and the editor. A desktop is mostly flat UI and text,
     /// so a fast PNG is ~40x smaller than the raw BMP (3440x1440: 20 MB -> ~0.5 MB). Moving
     /// 20 MB into each webview cost more than encoding. Falls back to BMP if encoding fails.
     pub fn preview(&self) -> Vec<u8> { self.preview.get_or_init(|| self.encode_preview()).clone() }
     fn encode_preview(&self) -> Vec<u8> {
-        let mut rgb = Vec::with_capacity(self.bgra.len() / 4 * 3);
+        let mut rgb = Vec::with_capacity(self.region.width as usize * self.region.height as usize * 3);
         for pixel in self.bgra.chunks_exact(4) {
             rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
         }
         let mut png = Vec::new();
-        match PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub)
+        match PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::NoFilter)
             .write_image(&rgb, self.region.width, self.region.height, image::ExtendedColorType::Rgb8)
         {
             Ok(()) => png,
@@ -225,7 +229,8 @@ pub fn freeze(region: Region) -> Result<FrozenFrame, String> {
 }
 #[cfg(windows)]
 pub fn freeze_with_flush(region: Region, flush_dwm: bool) -> Result<FrozenFrame, String> {
-    let mut bytes = vec![0; buffer_len(region.width, region.height)?];
+    let len = buffer_len(region.width, region.height)?;
+    let mut bytes = Vec::with_capacity(len);
     unsafe {
         // Only flush DWM when an editor ink window was visible; otherwise skip
         // waiting on a vsync that stretches under heavy GPU load.
@@ -245,31 +250,7 @@ pub fn freeze_with_flush(region: Region, flush_dwm: bool) -> Result<FrozenFrame,
         if dc.memory.is_invalid() {
             return Err("No se pudo preparar la captura".into());
         }
-        dc.bitmap = CreateCompatibleBitmap(dc.screen, region.width as i32, region.height as i32);
-        if dc.bitmap.is_invalid() {
-            return Err("No se pudo preparar la imagen".into());
-        }
-        let previous = SelectObject(dc.memory, HGDIOBJ(dc.bitmap.0));
-        if previous.is_invalid() {
-            return Err("No se pudo seleccionar la imagen".into());
-        }
-        dc.previous = Some(previous);
-        BitBlt(
-            dc.memory,
-            0,
-            0,
-            region.width as i32,
-            region.height as i32,
-            Some(dc.screen),
-            region.x,
-            region.y,
-            SRCCOPY | CAPTUREBLT,
-        )
-        .map_err(|e| e.to_string())?;
-        // GetDIBits requires the bitmap to be deselected from the memory DC.
-        SelectObject(dc.memory, previous);
-        dc.previous = None;
-        let mut info = BITMAPINFO {
+        let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: region.width as i32,
@@ -281,18 +262,42 @@ pub fn freeze_with_flush(region: Region, flush_dwm: bool) -> Result<FrozenFrame,
             },
             ..Default::default()
         };
-        if GetDIBits(
-            dc.screen,
-            dc.bitmap,
-            0,
-            region.height,
-            Some(bytes.as_mut_ptr().cast()),
-            &mut info,
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        dc.bitmap = CreateDIBSection(
+            Some(dc.screen),
+            &info,
             DIB_RGB_COLORS,
-        ) != region.height as i32
-        {
-            return Err("No se pudieron leer todos los pixeles".into());
+            &mut bits,
+            None,
+            0,
+        )
+        .map_err(|_| "No se pudo preparar la imagen".to_string())?;
+        if dc.bitmap.is_invalid() || bits.is_null() {
+            return Err("No se pudo preparar la imagen".into());
         }
+        let previous = SelectObject(dc.memory, HGDIOBJ(dc.bitmap.0));
+        if previous.is_invalid() {
+            return Err("No se pudo seleccionar la imagen".into());
+        }
+        dc.previous = Some(previous);
+        // Add CAPTUREBLT only when flushing DWM (screen-ink visible); plain SRCCOPY avoids
+        // forcing DWM software composition on layered windows during normal screenshots.
+        let rop = if flush_dwm { SRCCOPY | CAPTUREBLT } else { SRCCOPY };
+        BitBlt(
+            dc.memory,
+            0,
+            0,
+            region.width as i32,
+            region.height as i32,
+            Some(dc.screen),
+            region.x,
+            region.y,
+            rop,
+        )
+        .map_err(|e| e.to_string())?;
+        let _ = GdiFlush();
+        // Copy straight out of the top-down DIB section without a 33 MB zero-fill or GetDIBits pass.
+        bytes.extend_from_slice(std::slice::from_raw_parts(bits as *const u8, len));
     }
     Ok(FrozenFrame { region, bgra: bytes, preview: Default::default() })
 }

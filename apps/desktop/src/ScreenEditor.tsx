@@ -88,7 +88,7 @@ function Ink({ context }: { context: Context }) {
   const [inkLayer]=useState(()=>new InkLayer());
   const history = useRef<History>(emptyHistory());
   const previousRect=useRef(context.rect);
-  const draft = useRef<Mark | null>(null), moving = useRef<{ start: Point; mark: Mark } | null>(null);
+  const draft = useRef<Mark | null>(null), moving = useRef<{ start: Point; mark: Mark; dx: number; dy: number } | null>(null);
   const frame = useRef(0), selected = useRef<string | undefined>(undefined);
   const [version, setVersion] = useState(0), [options, setOptions] = useState(preferences);
   const [tool, setTool] = useState<Tool>('pointer'), [error, setError] = useState(''), [busy, setBusy] = useState(false);
@@ -284,14 +284,14 @@ function Ink({ context }: { context: Context }) {
         e.preventDefault(); commitText(); e.currentTarget.setPointerCapture(e.pointerId);
         if (tool === 'pointer') {
           const mark = hitTest(history.current.present,p); selected.current = mark?.id;
-          moving.current = mark ? { start:p,mark } : null; draft.current = mark ?? null; schedule(); return;
+          moving.current = mark ? { start:p,mark,dx:0,dy:0 } : null; draft.current = mark ?? null; schedule(); return;
         }
         selected.current = undefined;
         if (history.current.present.length >= 500) { setError('Borrá algunas marcas para seguir dibujando.'); return; }
         draft.current = { id:crypto.randomUUID(),tool,...options,points:[p] }; schedule();
       }} onPointerMove={e => {
         const mark = draft.current; if (!mark) return; const p = point(e);
-        if (moving.current) { const start = moving.current.start; draft.current = {...mark,points:moving.current.mark.points.map(v => ({x:v.x+p.x-start.x,y:v.y+p.y-start.y}))}; }
+        if (moving.current) { const dx = p.x - moving.current.start.x, dy = p.y - moving.current.start.y; moving.current.dx = dx; moving.current.dy = dy; draft.current = {...mark,points:moving.current.mark.points.map(v => ({x:v.x+dx,y:v.y+dy}))}; }
         else if (mark.tool === 'pen' || mark.tool === 'highlight') { if (mark.points.length < 5000) mark.points.push(p); }
         else mark.points = [mark.points[0],constrained(mark.points[0],p,mark.tool,e.shiftKey)];
         schedule();
@@ -299,7 +299,7 @@ function Ink({ context }: { context: Context }) {
         if (!draft.current) return; const mark = draft.current;
         if (mark.tool==='blur'&&!moving.current) {void finishBlur(mark);return;}
         if (moving.current) {
-          if (JSON.stringify(mark.points) !== JSON.stringify(moving.current.mark.points)) history.current = commit(history.current,history.current.present.map(m => m.id === mark.id ? mark : m));
+          if (moving.current.dx !== 0 || moving.current.dy !== 0) history.current = commit(history.current,history.current.present.map(m => m.id === mark.id ? mark : m));
         } else history.current = commit(history.current,[...history.current.present,mark]);
         draft.current = null; moving.current = null; changed();
       }} onPointerCancel={() => { draft.current = null; moving.current = null; schedule(); }} />
@@ -550,7 +550,7 @@ function Toolbar({ context }: { context:Context }) {
   );
   return <><div className="capture-dock-origin" data-settled={dock.settled} style={{left:layout.railX,top:layout.railY}}>
     {compact ? (
-      <div ref={dockElement} className="arch-dock arch-dock-mini capture-toolbar" data-session={context.id} data-vertical={vertical} style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties} aria-label="Herramientas minimizadas">
+      <div ref={dockElement} className="arch-dock arch-dock-mini" data-session={context.id} data-vertical={vertical} style={{zoom:dock.zoom,'--dock-zoom':dock.zoom} as CSSProperties} aria-label="Herramientas minimizadas">
         {dock.grip('barra minimizada')}
         {context.kind === 'video' ? (
           <>
@@ -581,7 +581,7 @@ function Toolbar({ context }: { context:Context }) {
         </button>
       </div>
     ) : (
-      <ArchDock dockRef={dockElement} className="capture-toolbar" session={context.id} edge={edge} zoom={dock.zoom} ariaLabel="Herramientas de captura" top={archTop} bottom={archBottom}/>
+      <ArchDock dockRef={dockElement} session={context.id} edge={edge} zoom={dock.zoom} ariaLabel="Herramientas de captura" top={archTop} bottom={archBottom}/>
     )}
     {notice}
     {videoStatus.error&&<div className="capture-error" role="alert">{videoStatus.error}</div>}

@@ -13,9 +13,8 @@ export default function RealisticFolder({mode='idle',time='00:00',color,fallback
   const modeRef=useRef(mode),timeRef=useRef(time),colorRef=useRef(color);
   timeRef.current=time;
   colorRef.current=color;
-  // Device pixels per canvas pixel as displayed (including the recorder's CSS scaling), doubled:
-  // an exact 2:1 reduction averages each 2x2 block, smoothing the thin gold edges (supersampling).
-  const shownRatio=()=>2*(window.devicePixelRatio||1)*((canvas.current?.getBoundingClientRect().width||WIDTH)/WIDTH);
+  // Cap pixel ratio at 1.5x to keep GPU memory and init latency low without soft edges.
+  const shownRatio=()=>Math.min(window.devicePixelRatio||1,1.5);
   modeRef.current=mode;
   useEffect(()=>{
     if(failed)return;

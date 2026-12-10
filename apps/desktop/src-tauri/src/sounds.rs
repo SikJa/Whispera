@@ -29,27 +29,30 @@ pub fn play(settings: &Settings, stop: bool) {
         "destello" => pair!("destello"),
         _ => pair!("cristal"),
     };
-    // Play synchronously in this worker: SND_MEMORY must not be combined with SND_ASYNC.
-    std::thread::spawn(move || unsafe {
-        let Ok(data) = cached_quiet_wav(data) else {
-            return;
-        };
-        #[cfg(target_os = "windows")]
-        let _ = PlaySoundW(
-            PCWSTR(data.as_ptr().cast()),
-            None,
-            SND_MEMORY | SND_SYNC | SND_NODEFAULT,
-        );
-        #[cfg(target_os = "macos")]
-        {
-            unsafe extern "C" {
-                fn whispera_sound_play(bytes: *const u8, length: usize) -> i32;
+    // Play synchronously on a background thread: SND_MEMORY must not be combined
+    // with SND_ASYNC, and WAV decoding/caching happens off the dictation start path.
+    let _ = std::thread::Builder::new()
+        .name("whispera-sound".into())
+        .spawn(move || unsafe {
+            let Ok(data) = cached_quiet_wav(data) else {
+                return;
+            };
+            #[cfg(target_os = "windows")]
+            let _ = PlaySoundW(
+                PCWSTR(data.as_ptr().cast()),
+                None,
+                SND_MEMORY | SND_SYNC | SND_NODEFAULT,
+            );
+            #[cfg(target_os = "macos")]
+            {
+                unsafe extern "C" {
+                    fn whispera_sound_play(bytes: *const u8, length: usize) -> i32;
+                }
+                if whispera_sound_play(data.as_ptr(), data.len()) != 0 {
+                    eprintln!("Whispera: macOS no pudo reproducir el sonido seleccionado");
+                }
             }
-            if whispera_sound_play(data.as_ptr(), data.len()) != 0 {
-                eprintln!("Whispera: macOS no pudo reproducir el sonido seleccionado");
-            }
-        }
-    });
+        });
 }
 /// Decodes and scales each embedded WAV once per process instead of on every dictation.
 fn cached_quiet_wav(data: &'static [u8]) -> Result<std::sync::Arc<Vec<u8>>, String> {
@@ -75,21 +78,7 @@ fn quiet_wav(data: &[u8]) -> Result<Vec<u8>, String> {
     let mut reader =
         hound::WavReader::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
     let spec = reader.spec();
-    let samples: Vec<f64> = if spec.sample_format == hound::SampleFormat::Float {
-        reader
-            .samples::<f32>()
-            .map(|s| s.map(|v| v as f64))
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?
-    } else {
-        let max = 2f64.powi(spec.bits_per_sample as i32 - 1);
-        reader
-            .samples::<i32>()
-            .map(|s| s.map(|v| v as f64 / max))
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?
-    };
-    let mut output = std::io::Cursor::new(Vec::new());
+    let mut output = std::io::Cursor::new(Vec::with_capacity(data.len()));
     {
         let mut writer = hound::WavWriter::new(
             &mut output,
@@ -100,10 +89,21 @@ fn quiet_wav(data: &[u8]) -> Result<Vec<u8>, String> {
             },
         )
         .map_err(|e| e.to_string())?;
-        for s in samples {
-            writer
-                .write_sample((s.clamp(-1., 1.) * 0.35 * 32767.) as i16)
-                .map_err(|e| e.to_string())?;
+        if spec.sample_format == hound::SampleFormat::Float {
+            for sample in reader.samples::<f32>() {
+                let s = sample.map_err(|e| e.to_string())? as f64;
+                writer
+                    .write_sample((s.clamp(-1., 1.) * 0.35 * 32767.) as i16)
+                    .map_err(|e| e.to_string())?;
+            }
+        } else {
+            let max = 2f64.powi(spec.bits_per_sample as i32 - 1);
+            for sample in reader.samples::<i32>() {
+                let s = sample.map_err(|e| e.to_string())? as f64 / max;
+                writer
+                    .write_sample((s.clamp(-1., 1.) * 0.35 * 32767.) as i16)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         writer.finalize().map_err(|e| e.to_string())?;
     }

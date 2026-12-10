@@ -4,18 +4,47 @@ use crate::{
 };
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Condvar, Mutex,
+    },
     time::{Duration, Instant},
 };
 use tauri::{Manager, State};
 pub struct Health {
     beats: Mutex<HashMap<String, Instant>>,
     restarts: Mutex<Vec<Instant>>,
+    enabled: AtomicBool,
+    wake_lock: Mutex<bool>,
+    wake_cv: Condvar,
+}
+fn wake_health(health: &Health) {
+    let mut pending = health.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
+    *pending = true;
+    health.wake_cv.notify_all();
+}
+pub fn set_watchdog(app: &tauri::AppHandle, enabled: bool) {
+    if let Some(health) = app.try_state::<Health>() {
+        let previous = health.enabled.swap(enabled, Ordering::SeqCst);
+        if enabled && !previous {
+            wake_health(&health);
+        }
+    }
+}
+pub fn notify_visible(app: &tauri::AppHandle) {
+    if let Some(health) = app.try_state::<Health>() {
+        if health.enabled.load(Ordering::Relaxed) {
+            wake_health(&health);
+        }
+    }
 }
 #[tauri::command]
 pub fn ui_heartbeat(window: tauri::WebviewWindow, health: State<Health>) {
     if let Ok(mut beats) = health.beats.lock() {
         beats.insert(window.label().into(), Instant::now());
+    }
+    if health.enabled.load(Ordering::Relaxed) {
+        wake_health(&health);
     }
 }
 pub fn busy(phase: &str) -> bool {
@@ -73,26 +102,65 @@ pub fn restart_app(app: tauri::AppHandle) -> Result<(), String> {
     }
     crate::engine::shutdown(&app);
     crate::lifecycle::record("Manual restart requested");
-    app.restart();
+    #[cfg(target_os = "macos")]
+    {
+        tauri_plugin_single_instance::destroy(&app);
+        crate::lifecycle::clean_exit();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(bundle) = exe
+                .ancestors()
+                .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+            {
+                let _ = std::process::Command::new("/usr/bin/open")
+                    .args(["-n"])
+                    .arg(bundle)
+                    .args(["--args", "--settings"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+                std::process::exit(0);
+            }
+        }
+        app.restart();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        app.restart();
+    }
 }
 pub fn start(app: &tauri::AppHandle) {
+    let initial_enabled = app
+        .state::<Store>()
+        .get::<Settings>("settings")
+        .map(|s| s.watchdog)
+        .unwrap_or(true);
     app.manage(Health {
         beats: Mutex::new(HashMap::new()),
         restarts: Mutex::new(vec![]),
+        enabled: AtomicBool::new(initial_enabled),
+        wake_lock: Mutex::new(false),
+        wake_cv: Condvar::new(),
     });
     let app = app.clone();
     std::thread::spawn(move || {
         let mut visible = std::collections::HashSet::new();
         loop {
-            std::thread::sleep(Duration::from_secs(3));
-            let enabled = app
-                .state::<Store>()
-                .get::<Settings>("settings")
-                .map(|s| s.watchdog)
-                .unwrap_or(false);
-            // Skip main-thread visibility queries across all windows when the watchdog is off.
+            let health = app.state::<Health>();
+            // Clear wakeup flag before inspecting state so concurrent show/heartbeat signals are never missed.
+            if let Ok(mut pending) = health.wake_lock.lock() {
+                *pending = false;
+            }
+            let enabled = health.enabled.load(Ordering::SeqCst);
+            // Sleep on the condvar whenever the watchdog is disabled: zero idle wakeups or SQLite reads.
             if !enabled {
                 visible.clear();
+                let pending = health.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut pending = health
+                    .wake_cv
+                    .wait_while(pending, |woken| !*woken)
+                    .unwrap_or_else(|e| e.into_inner());
+                *pending = false;
                 continue;
             }
             let occupied = busy(&app.state::<Engine>().recorder.snapshot().phase)
@@ -100,8 +168,7 @@ pub fn start(app: &tauri::AppHandle) {
                 || app
                     .state::<Engine>()
                     .processing
-                    .load(std::sync::atomic::Ordering::SeqCst);
-            let health = app.state::<Health>();
+                    .load(Ordering::SeqCst);
             let windows = app.webview_windows();
             visible.retain(|label| windows.contains_key(label));
             if let Ok(mut beats) = health.beats.lock() { beats.retain(|label, _| windows.contains_key(label)); }
@@ -140,6 +207,16 @@ pub fn start(app: &tauri::AppHandle) {
                         b.insert(label, Instant::now());
                     }
                 }
+            }
+            if visible.is_empty() {
+                let pending = health.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut pending = health
+                    .wake_cv
+                    .wait_while(pending, |woken| !*woken)
+                    .unwrap_or_else(|e| e.into_inner());
+                *pending = false;
+            } else {
+                std::thread::sleep(Duration::from_secs(3));
             }
         }
     });

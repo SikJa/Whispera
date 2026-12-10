@@ -42,12 +42,13 @@ pub fn clean(store: &Store, recordings: &Path, now: DateTime<Utc>) -> Result<(us
     // Migration restores historical text without resurrecting expired audio.
     // Keep those original rows until the user explicitly removes them.
     let preserved: Vec<String> = store.get("unified_preserved_history")?;
-    let conn = store.0.lock().map_err(|_| "Base de datos ocupada")?;
     let dates: HashMap<String, Option<DateTime<Utc>>> = {
+        let conn = store.0.lock().map_err(|_| "Base de datos ocupada")?;
         let mut stmt = conn.prepare("SELECT id,timestamp FROM history").map_err(|e| e.to_string())?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
         rows.map(|row| row.map(|(id, timestamp)| (id, date(&timestamp)))).collect::<Result<_, _>>().map_err(|e| e.to_string())?
     };
+    // Perform all filesystem traversal and deletion without holding `store.0`.
     let canonical_root = recordings.canonicalize().map_err(|e| e.to_string())?;
     let mut removed = 0;
     for entry in fs::read_dir(recordings).map_err(|e| e.to_string())? {
@@ -71,13 +72,22 @@ pub fn clean(store: &Store, recordings: &Path, now: DateTime<Utc>) -> Result<(us
         fs::remove_dir_all(&folder).map_err(|e| e.to_string())?;
         removed += 1;
     }
+    let expired_history: Vec<String> = dates
+        .into_iter()
+        .filter(|(id, timestamp)| {
+            !preserved.contains(id)
+                && uuid::Uuid::parse_str(id).is_ok()
+                && !recordings.join(id).exists()
+                && timestamp.map(|d| d < cutoff).unwrap_or(false)
+        })
+        .map(|(id, _)| id)
+        .collect();
     let mut history_removed = 0;
-    for (id, timestamp) in dates {
-        if preserved.contains(&id) { continue; }
-        // Pending/recent audio still present: leave its history intact.
-        if uuid::Uuid::parse_str(&id).is_err() || recordings.join(&id).exists() { continue; }
-        if timestamp.map(|d| d < cutoff).unwrap_or(false) {
-            history_removed += conn.execute("DELETE FROM history WHERE id=?1", [&id]).map_err(|e| e.to_string())?;
+    if !expired_history.is_empty() {
+        let conn = store.0.lock().map_err(|_| "Base de datos ocupada")?;
+        let mut stmt = conn.prepare("DELETE FROM history WHERE id=?1").map_err(|e| e.to_string())?;
+        for id in &expired_history {
+            history_removed += stmt.execute([id]).map_err(|e| e.to_string())?;
         }
     }
     Ok((removed, history_removed))
@@ -117,30 +127,43 @@ pub fn clean_screen(root: &Path, hours: i64, live: &[String], now: DateTime<Utc>
 pub fn start(app: &tauri::AppHandle) {
     let _ = app.state::<Store>().event("Retencion automatica interna: 48 horas; revision cada hora");
     let app = app.clone();
-    std::thread::spawn(move || loop {
-        {
-            let engine = app.state::<Engine>();
-            if let Ok(_guard) = engine.gate.try_lock() {
-                if !crate::health::busy(&engine.recorder.snapshot().phase) && !engine.processing.load(Ordering::SeqCst) {
-                    let store = app.state::<Store>();
-                    let _ = store.prune_events();
-                    match clean(&store, &engine.recorder.root, Utc::now()) {
-                        Ok((sessions, history)) if sessions + history > 0 => { let _ = store.event(&format!("Retencion 48h: {sessions} sesiones y {history} transcripciones eliminadas")); }
-                        Err(error) => { let _ = store.event(&format!("Retencion 48h no completada: {error}")); }
+    std::thread::Builder::new()
+        .name("whispera-retention".into())
+        .spawn(move || loop {
+            // Check busy state briefly and release `engine.gate` BEFORE any disk I/O
+            // so hourly retention never blocks dictation start. `clean` only removes
+            // finished recordings older than 48 hours and never touches active takes.
+            let recordings_root = {
+                let engine = app.state::<Engine>();
+                let root = match engine.gate.try_lock() {
+                    Ok(_guard) => {
+                        let idle = !crate::health::busy(&engine.recorder.snapshot().phase)
+                            && !engine.processing.load(Ordering::SeqCst);
+                        idle.then(|| engine.recorder.root.clone())
+                    }
+                    Err(_) => None,
+                };
+                root
+            };
+            if let Some(root_recordings) = recordings_root {
+                let store = app.state::<Store>();
+                let _ = store.prune_events();
+                match clean(&store, &root_recordings, Utc::now()) {
+                    Ok((sessions, history)) if sessions + history > 0 => { let _ = store.event(&format!("Retencion 48h: {sessions} sesiones y {history} transcripciones eliminadas")); }
+                    Err(error) => { let _ = store.event(&format!("Retencion 48h no completada: {error}")); }
+                    _ => {}
+                }
+                if let Ok(root) = app.path().app_cache_dir().map(|path| path.join("screen-recordings")) {
+                    match crate::library::screen_retention(&store).and_then(|(hours, live)| clean_screen(&root, hours, &live, Utc::now())) {
+                        Ok(sessions) if sessions > 0 => { let _ = store.event(&format!("Retencion de video: {sessions} sesiones eliminadas")); }
+                        Err(error) => { let _ = store.event(&format!("Retencion de video no completada: {error}")); }
                         _ => {}
                     }
-                    if let Ok(root) = app.path().app_cache_dir().map(|path| path.join("screen-recordings")) {
-                        match crate::library::screen_retention(&store).and_then(|(hours, live)| clean_screen(&root, hours, &live, Utc::now())) {
-                            Ok(sessions) if sessions > 0 => { let _ = store.event(&format!("Retencion de video: {sessions} sesiones eliminadas")); }
-                            Err(error) => { let _ = store.event(&format!("Retencion de video no completada: {error}")); }
-                            _ => {}
-                        }
-                    }
                 }
-            };
-        }
-        std::thread::sleep(std::time::Duration::from_secs(3600));
-    });
+            }
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        })
+        .ok();
 }
 
 #[cfg(test)]

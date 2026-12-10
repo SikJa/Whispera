@@ -36,7 +36,9 @@ pub fn clean_exit() {
     record("Clean exit");
     if let Some(directory) = DIRECTORY.get() { let _ = fs::remove_file(directory.join("running.json")); }
 }
-pub fn keep_on_close(label: &str) -> bool { !label.starts_with("media-") }
+pub fn keep_on_close(label: &str) -> bool {
+    !label.starts_with("media-") && !matches!(label, "details" | "import")
+}
 pub fn prevent_implicit_exit(code: Option<i32>) -> bool { code.is_none() }
 
 #[cfg(test)]
@@ -44,7 +46,7 @@ mod tests {
     use super::*;
     #[test]
     fn transient_editors_are_released_but_tray_windows_survive() {
-        for label in ["media-canvas-one", "media-canvas-two"] { assert!(!keep_on_close(label)); }
+        for label in ["media-canvas-one", "media-canvas-two", "details", "import"] { assert!(!keep_on_close(label)); }
         for label in ["main", "recorder", "library", "screen-select-0", "screen-hud"] { assert!(keep_on_close(label)); }
         assert!(prevent_implicit_exit(None));
         assert!(!prevent_implicit_exit(Some(0)));

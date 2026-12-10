@@ -3,18 +3,24 @@
 pub(crate) fn bitmap(image:&image::RgbaImage)->Result<Vec<u8>,String> {
     let (width,height)=image.dimensions();
     if width==0 || height==0 || width>8192 || height>8192 {return Err("Dimensiones de captura invalidas".into());}
-    let mut output=vec![0u8;124];
-    for (offset,value) in [(0,124),(4,width),(8,height),(16,3),(20,image.as_raw().len() as u32),
+    let raw=image.as_raw();
+    let row_bytes=width as usize*4;
+    let mut output=vec![0u8;124+raw.len()];
+    for (offset,value) in [(0,124),(4,width),(8,height),(16,3),(20,raw.len() as u32),
         (40,0x00ff0000),(44,0x0000ff00),(48,0x000000ff),(52,0xff000000),(56,0x73524742),(108,4)] {
         output[offset..offset+4].copy_from_slice(&value.to_le_bytes());
     }
     output[12..14].copy_from_slice(&1u16.to_le_bytes());
     output[14..16].copy_from_slice(&32u16.to_le_bytes());
-    output.reserve(image.as_raw().len());
     // Positive bottom-up height also works in consumers that reject top-down DIBs.
     // Straight alpha and channel masks match the existing clipboard provider.
-    for row in image.as_raw().chunks_exact(width as usize*4).rev() {
-        for pixel in row.chunks_exact(4) {output.extend_from_slice(&[pixel[2],pixel[1],pixel[0],pixel[3]]);}
+    for (src_row,dst_row) in raw.chunks_exact(row_bytes).rev().zip(output[124..].chunks_exact_mut(row_bytes)) {
+        for (src,dst) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+            dst[0]=src[2];
+            dst[1]=src[1];
+            dst[2]=src[0];
+            dst[3]=src[3];
+        }
     }
     Ok(output)
 }

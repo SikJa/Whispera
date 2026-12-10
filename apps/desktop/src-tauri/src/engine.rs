@@ -20,7 +20,15 @@ pub struct Engine {
     pub processing: AtomicBool,
     pub mute_journal: PathBuf,
     pub paste_target: Mutex<Option<crate::paste::Target>>,
+    paste_target_pending: Mutex<Option<std::thread::JoinHandle<Option<crate::paste::Target>>>>,
     pub live: Mutex<std::collections::HashMap<String, crate::incremental::Live>>,
+    closed: Arc<AtomicBool>,
+}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        self.recorder.notify();
+    }
 }
 impl Engine {
     pub fn new(root: PathBuf) -> Result<Self, String> {
@@ -31,33 +39,71 @@ impl Engine {
             recorder.change(|s| s.error = e);
         }
         let gate = Arc::new(Mutex::new(()));
+        let closed = Arc::new(AtomicBool::new(false));
         let weak_gate = Arc::downgrade(&gate);
-        let view = Arc::downgrade(&recorder.state);
+        let weak_view = Arc::downgrade(&recorder.state);
+        let signal = recorder.signal.clone();
+        let stop_flag = closed.clone();
         let journal = mute_journal.clone();
         std::thread::Builder::new()
             .name("whispera-sound-recovery".into())
-            .spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                let (Some(gate), Some(view)) = (weak_gate.upgrade(), view.upgrade()) else {
-                    break;
-                };
-                // Check state first so idle ticks never contend on `engine.gate`.
-                let needs_restore = view
-                    .lock()
-                    .map(|s| s.phase == "error" && s.muted)
-                    .unwrap_or(false);
-                if !needs_restore {
-                    continue;
-                }
-                let Ok(_guard) = gate.lock() else {
-                    break;
-                };
-                let Ok(mut state) = view.lock() else {
-                    break;
-                };
-                if state.phase == "error" && state.muted && system_audio::restore(&journal).is_ok()
-                {
-                    state.muted = false;
+            .spawn(move || {
+                let mut seen_seq = *signal.0.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if stop_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let (Some(gate), Some(view)) = (weak_gate.upgrade(), weak_view.upgrade()) else {
+                        break;
+                    };
+                    let needs_restore = view
+                        .lock()
+                        .map(|s| s.phase == "error" && s.muted)
+                        .unwrap_or(false);
+                    let mut retry_delay = None;
+                    if needs_restore {
+                        let Ok(_guard) = gate.lock() else {
+                            break;
+                        };
+                        let restored = {
+                            let Ok(mut state) = view.lock() else {
+                                break;
+                            };
+                            if state.phase == "error" && state.muted {
+                                if system_audio::restore(&journal).is_ok() {
+                                    state.muted = false;
+                                    Some(true)
+                                } else {
+                                    Some(false)
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        match restored {
+                            Some(true) => audio::notify_signal(&signal),
+                            Some(false) => retry_delay = Some(std::time::Duration::from_secs(2)),
+                            None => {}
+                        }
+                    }
+                    drop(gate);
+                    drop(view);
+                    let (lock, cvar) = &*signal;
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if stop_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if *guard == seen_seq {
+                        guard = match retry_delay {
+                            Some(wait) => {
+                                cvar.wait_timeout(guard, wait)
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .0
+                            }
+                            None => cvar.wait(guard).unwrap_or_else(|e| e.into_inner()),
+                        };
+                    }
+                    seen_seq = *guard;
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -67,7 +113,9 @@ impl Engine {
             processing: AtomicBool::new(false),
             mute_journal,
             paste_target: Mutex::new(None),
+            paste_target_pending: Mutex::new(None),
             live: Mutex::new(std::collections::HashMap::new()),
+            closed,
         })
     }
     pub fn restore(&self) {
@@ -172,27 +220,44 @@ fn control_locked(
             }
             let id = engine.recorder.start(&settings.microphone)?;
             log_microphone_latency(app.clone(), engine.recorder.state.clone(), pressed);
-            // The upload compressor runs at stop; load it while the user speaks.
-            if let Ok(binary) = crate::screen::ffmpeg(app) { crate::screen::warm_encoder(&binary); }
             // A local model transcribes the whole take in well under a second, so
-            // the windowed upload pipeline only matters for Groq.
+            // the windowed upload pipeline only matters for Groq. Defer writing
+            // incremental-plan.json off the synchronous hotkey-start path so disk
+            // I/O never delays starting the mic or showing the recorder.
             if settings.incremental_transcription && !local {
-                let dir = audio::session_dir(&engine.recorder.root, &id)?;
-                if let Err(e) = crate::incremental::prepare(&dir, settings.clone(), rules) {
-                    let _ = engine.recorder.stop();
-                    return Err(e);
-                }
+                let dir = engine.recorder.root.join(&id);
                 let stop = Arc::new(AtomicBool::new(false));
                 let signal = stop.clone();
-                let wake=Arc::new(tokio::sync::Notify::new());
-                let wake_worker=wake.clone();
+                let wake = Arc::new(tokio::sync::Notify::new());
+                let wake_worker = wake.clone();
                 let done = Arc::new(AtomicBool::new(false));
                 let completed = done.clone();
                 let view = engine.recorder.clone();
                 let session = id.clone();
                 let app_copy = app.clone();
+                let inc_settings = settings.clone();
                 let task = tauri::async_runtime::spawn(async move {
-                    let work = crate::incremental::run_notified(dir, signal.clone(),wake_worker.clone());
+                    if !signal.load(Ordering::SeqCst) {
+                        let prep_dir = dir.clone();
+                        let prep = tauri::async_runtime::spawn_blocking(move || {
+                            crate::incremental::prepare(&prep_dir, inc_settings, rules)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r);
+                        if let Err(e) = prep {
+                            if !signal.load(Ordering::SeqCst) {
+                                let _ = app_copy.state::<Store>().event("Envio anticipado pendiente; el audio sigue guardado y se reintentara al detener.");
+                            }
+                            completed.store(true, Ordering::SeqCst);
+                            return Err(e);
+                        }
+                    }
+                    if signal.load(Ordering::SeqCst) {
+                        completed.store(true, Ordering::SeqCst);
+                        return Ok(());
+                    }
+                    let work = crate::incremental::run_notified(dir, signal.clone(), wake_worker.clone());
                     tokio::pin!(work);
                     let result = tokio::select! {
                         result = &mut work => result,
@@ -218,10 +283,13 @@ fn control_locked(
                 jobs.retain(|_, job| !job.done.load(Ordering::SeqCst));
                 jobs.insert(id, crate::incremental::Live { stop, wake, done, task });
             }
-            let original_target = target_handle
-                .and_then(|handle| handle.join().ok())
-                .flatten();
-            *engine.paste_target.lock().map_err(|_| "Destino ocupado")? = original_target;
+            // Keep target capture running in the background and join it lazily at paste
+            // time so UIA/AX queries add zero latency to dictation start.
+            *engine.paste_target.lock().map_err(|_| "Destino ocupado")? = None;
+            *engine
+                .paste_target_pending
+                .lock()
+                .map_err(|_| "Destino ocupado")? = target_handle;
             crate::sounds::play(&settings, false);
         }
         "pause" => {
@@ -240,7 +308,7 @@ fn control_locked(
         }
         "stop" | "save" | "cancel" => {
             // People release the shortcut while still finishing the last syllable;
-            // keep 200 ms more (as Hex does) so the final word is not clipped.
+            // keep a short 90 ms tail so the final word is not clipped without adding lag.
             if action == "stop" {
                 crate::trace::begin();
                 // A long take outlives the pooled connection: reopen it during the tail.
@@ -249,7 +317,7 @@ fn control_locked(
                 }
             }
             if action == "stop" && state.phase == "recording" {
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                std::thread::sleep(std::time::Duration::from_millis(90));
                 crate::trace::mark("cola");
             }
             let result = engine.recorder.stop();
@@ -270,21 +338,25 @@ fn control_locked(
                 schedule(app.clone(), &engine, id, true)?;
             } else {
                 *engine.paste_target.lock().map_err(|_| "Destino ocupado")? = None;
+                *engine
+                    .paste_target_pending
+                    .lock()
+                    .map_err(|_| "Destino ocupado")? = None;
                 if action == "cancel" {
                     let dir = audio::session_dir(&engine.recorder.root, &id)?;
-                    audio::write_new(&dir.join("cancelled.json"), b"{\"cancelled\":true}")?;
+                    audio::write_new_fast(&dir.join("cancelled.json"), b"{\"cancelled\":true}")?;
                     engine.recorder.change(|s| {
                         s.phase = "idle".into();
                         s.seconds = 0.;
                         s.text.clear();
                     });
-                    hide_recorder(app);
+                    hide_recorder_async(app);
                 }
             }
         }
         _ => return Err("Accion no valida".into()),
     }
-    wake_recorder_watcher();
+    engine.recorder.notify();
     Ok(())
 }
 fn hide_recorder(app: &tauri::AppHandle) {
@@ -292,6 +364,54 @@ fn hide_recorder(app: &tauri::AppHandle) {
         let _ = crate::floating_window::hide_passive(&window);
         crate::set_webview_visible(&window, false);
     }
+}
+// On Windows the floating recorder uses WS_EX_NOACTIVATE, so hiding it does not
+// need to block paste on a synchronous main-thread roundtrip. Enqueueing the hide
+// directly on the main thread preserves FIFO ordering with any subsequent show_passive.
+#[cfg(target_os = "windows")]
+fn hide_recorder_async(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("recorder") {
+        let window_copy = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(raw) = window_copy.hwnd() {
+                use windows::Win32::{
+                    Foundation::HWND,
+                    Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
+                    UI::WindowsAndMessaging::{
+                        SetWindowPos, ShowWindow, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+                        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+                    },
+                };
+                let hwnd = HWND(raw.0);
+                unsafe {
+                    let empty = CreateRectRgn(0, 0, 0, 0);
+                    if !empty.0.is_null() && SetWindowRgn(hwnd, Some(empty), false) == 0 {
+                        let _ = DeleteObject(empty.into());
+                    }
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_HIDEWINDOW
+                            | SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOZORDER
+                            | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            let _ = window_copy.hide();
+        });
+        crate::set_webview_visible(&window, false);
+    }
+}
+#[cfg(not(target_os = "windows"))]
+fn hide_recorder_async(app: &tauri::AppHandle) {
+    hide_recorder(app);
 }
 fn hide_after_completion(live_dictation: bool, state: &RecordingState) -> bool {
     live_dictation && state.phase == "done" && state.error.is_empty()
@@ -315,54 +435,38 @@ fn log_microphone_latency(app: tauri::AppHandle, state: Arc<std::sync::Mutex<Rec
 fn recording_signal(state: &RecordingState) -> (String, bool, String, bool) {
     (state.phase.clone(), state.muted, state.session.clone(), state.error.is_empty())
 }
-static RECORDER_WAKE: std::sync::OnceLock<(std::sync::Mutex<u64>, std::sync::Condvar)> =
-    std::sync::OnceLock::new();
-fn wake_recorder_watcher() {
-    let (lock, cvar) = RECORDER_WAKE.get_or_init(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
-    if let Ok(mut seq) = lock.lock() {
-        *seq = seq.wrapping_add(1);
-        cvar.notify_one();
-    }
-}
 /// The recorder window polls every 250 ms, which delayed its reaction to the dictation shortcut.
-/// The state changes in several places (including the audio thread), so a cheap in-process watch
-/// notifies the window as soon as any of them changes the phase; while idle it sleeps on a
-/// condvar instead of waking 66 times per second.
+/// Every phase/mute/session/error transition notifies `recorder.signal` directly, so this
+/// thread sleeps purely on the condvar (0 idle wakeups/sec) and reacts immediately on change.
 pub fn watch_recorder(app: tauri::AppHandle) {
     let _ = std::thread::Builder::new()
         .name("whispera-recorder-watch".into())
         .spawn(move || {
-            let (lock, cvar) = RECORDER_WAKE
-                .get_or_init(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
-            let mut last: Option<(String, bool, String, bool)> = None;
-            let mut seen_seq = 0u64;
+            let (signal_cv, state_arc) = {
+                let engine = app.state::<Engine>();
+                (engine.recorder.signal.clone(), engine.recorder.state.clone())
+            };
+            let mut seen_seq = *signal_cv.0.lock().unwrap_or_else(|e| e.into_inner());
+            let mut last = {
+                let state = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                recording_signal(&state)
+            };
             loop {
-                let active = last
-                    .as_ref()
-                    .is_some_and(|(phase, ..)| !["idle", "done"].contains(&phase.as_str()));
-                let wait = if active {
-                    std::time::Duration::from_millis(15)
-                } else {
-                    std::time::Duration::from_secs(1)
-                };
-                if let Ok(guard) = lock.lock() {
-                    if *guard == seen_seq {
-                        let (guard, _) = cvar.wait_timeout(guard, wait).unwrap_or_else(|e| e.into_inner());
-                        seen_seq = *guard;
-                    } else {
-                        seen_seq = *guard;
+                {
+                    let (lock, cvar) = &*signal_cv;
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while *guard == seen_seq {
+                        guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
                     }
+                    seen_seq = *guard;
                 }
                 let signal = {
-                    let state = app.state::<Engine>().recorder.state.clone();
-                    let state = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let state = state_arc.lock().unwrap_or_else(|e| e.into_inner());
                     recording_signal(&state)
                 };
-                if last.as_ref() != Some(&signal) {
-                    if last.is_some() {
-                        let _ = tauri::Emitter::emit_to(&app, "recorder", "recording-changed", ());
-                    }
-                    last = Some(signal);
+                if signal != last {
+                    let _ = tauri::Emitter::emit_to(&app, "recorder", "recording-changed", ());
+                    last = signal;
                 }
             }
         });
@@ -382,6 +486,18 @@ fn schedule(
         return Err("Ya hay una transcripcion en curso".into());
     }
     let audio_seconds = engine.recorder.snapshot().seconds;
+    let (stored_target, pending_target) = if live_dictation {
+        (
+            engine.paste_target.lock().ok().and_then(|mut p| p.take()),
+            engine
+                .paste_target_pending
+                .lock()
+                .ok()
+                .and_then(|mut p| p.take()),
+        )
+    } else {
+        (None, None)
+    };
     engine.recorder.change(|s| {
         s.phase = "processing".into();
         s.session = id.clone();
@@ -400,7 +516,6 @@ fn schedule(
         let engine = app.state::<Engine>();
         match result {
             Ok((text, settings)) => {
-                let target = engine.paste_target.lock().ok().and_then(|mut p| p.take());
                 let pasting = live_dictation && settings.auto_paste && !text.trim().is_empty();
                 // The text reaches its destination while it is saved, not after: the
                 // history and its files are synced to disk, which takes the longest
@@ -411,10 +526,14 @@ fn schedule(
                     tauri::async_runtime::spawn_blocking(move || persist(&app, &id, &text, copy))
                 };
                 if pasting {
-                    hide_recorder(&app);
+                    hide_recorder_async(&app);
                     let app_copy = app.clone();
                     let value = text.clone();
                     let pasted = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+                        // Resolve target capture lazily right before pasting.
+                        let target = stored_target.or_else(|| {
+                            pending_target.and_then(|handle| handle.join().ok()).flatten()
+                        });
                         // The clipboard history reads this text once the paste is done.
                         crate::library::hold_collection(std::time::Duration::from_secs(3));
                         let _resume = CollectionResume;
@@ -448,12 +567,10 @@ fn schedule(
                 }
                 if pasting { crate::trace::mark("pegado"); }
                 let pasted_ms = processing_started.elapsed().as_millis().saturating_sub(text_ready_ms);
-                if let Err(e) = saving.await.map_err(|e| e.to_string()).and_then(|r| r) {
-                    let _ = app.state::<Store>().event(&e);
-                    engine.recorder.change(|s| s.error = e);
-                }
                 // A take with no speech (pressed by mistake) keeps the previous
                 // transcription as "the last one": nothing is copied or replaced.
+                // Mark "done" and release `processing` before awaiting background disk
+                // persistence (`sync_all`) so the next dictation can start immediately.
                 engine.recorder.change(|s| {
                     s.phase = "done".into();
                     if !text.trim().is_empty() {
@@ -461,19 +578,15 @@ fn schedule(
                     }
                     s.progress.clear();
                 });
-                wake_recorder_watcher();
+                let should_hide = hide_after_completion(live_dictation, &engine.recorder.snapshot());
+                let stages = crate::trace::finish();
                 // "done" and a free engine go together: a shortcut pressed between
                 // them would be refused as still transcribing.
                 drop(processing);
-                let _ = app.state::<Store>().event(&format!("Dictado: {audio_seconds:.1} s de audio; texto listo en {text_ready_ms} ms; copia/pegado en {pasted_ms} ms"));
-                let stages = crate::trace::finish();
-                if !stages.is_empty() {
-                    let _ = app.state::<Store>().event(&format!("Dictado, etapas desde el atajo (ms): {stages}"));
-                }
-                if hide_after_completion(live_dictation, &engine.recorder.snapshot()) {
+                if should_hide {
                     let artwork = app.state::<Store>().get::<Settings>("settings").map(|s| s.dictation_artwork).unwrap_or_default();
                     match completion_hide_delay(&artwork) {
-                        None => hide_recorder(&app),
+                        None => hide_recorder_async(&app),
                         Some(delay) => {
                             // Let the folder finish its closing animation; skip the hide if a new take started.
                             let app = app.clone();
@@ -487,6 +600,18 @@ fn schedule(
                             });
                         }
                     }
+                }
+                let _ = app.state::<Store>().event(&format!("Dictado: {audio_seconds:.1} s de audio; texto listo en {text_ready_ms} ms; copia/pegado en {pasted_ms} ms"));
+                if !stages.is_empty() {
+                    let _ = app.state::<Store>().event(&format!("Dictado, etapas desde el atajo (ms): {stages}"));
+                }
+                if let Err(e) = saving.await.map_err(|e| e.to_string()).and_then(|r| r) {
+                    let _ = app.state::<Store>().event(&e);
+                    engine.recorder.change(|s| {
+                        if s.session == id {
+                            s.error = e;
+                        }
+                    });
                 }
             }
             Err(e) => {
@@ -539,9 +664,18 @@ fn persist(app: &tauri::AppHandle, id: &str, text: &str, copy: bool) -> Result<(
             }
         }
         if !copied {
-            engine
-                .recorder
-                .change(|s| s.error = "Texto guardado; no se pudo copiar automaticamente.".into());
+            engine.recorder.change(|s| {
+                if s.session == id {
+                    s.error = "Texto guardado; no se pudo copiar automaticamente.".into();
+                }
+            });
+        }
+    }
+    // Durable sync of session metadata and audio happens here asynchronously,
+    // off the start/stop critical path.
+    for name in ["session.json", "audio.pcm"] {
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(dir.join(name)) {
+            let _ = file.sync_all();
         }
     }
     if !dir.join("completed.json").exists() {
@@ -569,35 +703,31 @@ async fn transcribe(app: &tauri::AppHandle, id: &str) -> Result<(String, Setting
         crate::incremental::finish(&dir).await?
     } else {
         let target = dir.clone();
-        let parts =
-            tauri::async_runtime::spawn_blocking(move || audio::materialize(&target, 16_000_000))
-                .await
-                .map_err(|e| e.to_string())??;
+        let trim = settings.trim_silence;
+        let parts = tauri::async_runtime::spawn_blocking(move || {
+            audio::materialize_memory(&target, 16_000_000, trim)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        crate::trace::mark("audio en memoria");
+        let total = parts.len();
         let mut texts = vec![];
-        for (index, path) in parts.iter().enumerate() {
+        for (index, part) in parts.into_iter().enumerate() {
             engine
                 .recorder
-                .change(|s| s.progress = format!("Parte {} de {}", index + 1, parts.len()));
+                .change(|s| s.progress = format!("Parte {} de {}", index + 1, total));
             let cache = dir.join(format!("part-{index:04}.txt"));
             let text = if cache.exists() {
                 std::fs::read_to_string(&cache).map_err(|e| e.to_string())?
             } else {
-                let original = path.clone();
-                let trim = settings.trim_silence;
-                let prepared = tauri::async_runtime::spawn_blocking(move || {
-                    if trim {
-                        audio::trimmed_copy(&original)
-                    } else {
-                        Ok(Some(original))
-                    }
-                })
-                .await
-                .map_err(|e| e.to_string())??;
-                let text = match prepared {
-                    Some(prepared) => groq::transcribe_raw(&prepared, &settings, &rules).await?,
+                let text = match part {
+                    Some(wav) => groq::transcribe_raw_wav_bytes(wav, &settings, &rules).await?,
                     None => String::new(),
                 };
-                audio::write_new(&cache, text.as_bytes())?;
+                let cache_bytes = text.as_bytes().to_vec();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = audio::write_new_fast(&cache, &cache_bytes);
+                });
                 text
             };
             texts.push(text);

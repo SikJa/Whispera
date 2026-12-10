@@ -7,7 +7,7 @@ use std::{
     io,
     os::fd::AsRawFd,
     process::ChildStdin,
-    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Condvar, Mutex},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -71,8 +71,18 @@ struct Config {
     mode: &'static str, display: u32, x: f64, y: f64, width: f64, height: f64,
     output_width: u32, output_height: u32, ink: bool, cursor: bool,
 }
+fn expected_frame_len(mode: &str, width: u32, height: u32) -> usize {
+    match mode {
+        "video" => (width as usize).saturating_mul(height as usize).saturating_mul(3) / 2,
+        "snapshot" => (width as usize).saturating_mul(height as usize).saturating_mul(4),
+        _ => 0,
+    }
+}
 fn config(region: Region, size: (u32, u32), mode: &'static str, ink: bool) -> Result<Config, String> {
     super::buffer_len(size.0, size.1)?;
+    if mode == "video" && (size.0 % 2 != 0 || size.1 % 2 != 0) {
+        return Err("Las dimensiones del video deben ser pares".into());
+    }
     let display = region.display.ok_or("La captura no tiene una pantalla asociada")?;
     let [x, y, width, height] = display.local_rect(region.x, region.y, region.width, region.height)?;
     Ok(Config { mode, display: display.id,
@@ -81,8 +91,14 @@ fn config(region: Region, size: (u32, u32), mode: &'static str, ink: bool) -> Re
 }
 
 type AudioCallback = Box<dyn Fn(Instant, Vec<i16>) + Send + Sync>;
+#[derive(Default)]
+struct FrameSlot {
+    latest: Vec<u8>,
+    has_frame: bool,
+    seq: u64,
+}
 struct Context {
-    frame: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
+    frame: Arc<(Mutex<FrameSlot>, Condvar)>,
     error: Arc<Mutex<String>>,
     audio: Option<AudioCallback>,
     expected: usize,
@@ -96,12 +112,21 @@ unsafe extern "C" fn receive(context: *mut c_void, kind: i32, bytes: *const u8, 
     // A consumer panic must not unwind through the Swift/C ABI.
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| receive_data(context, kind, data, age))).is_err() {
         if let Ok(mut error) = context.error.lock() { *error = "Fallo el receptor de captura".into(); }
+        context.frame.1.notify_all();
     }
 }
 fn receive_data(context: &Context, kind: i32, data: &[u8], age: f64) {
     match kind {
-        0 if data.len() == context.expected => {
-            if let Ok(mut frame) = context.frame.lock() { *frame = Some(Arc::new(data.to_vec())); }
+        0 if context.expected > 0 && data.len() == context.expected => {
+            if let Ok(mut slot) = context.frame.0.lock() {
+                if slot.latest.len() != data.len() {
+                    slot.latest.resize(data.len(), 0);
+                }
+                slot.latest.copy_from_slice(data);
+                slot.has_frame = true;
+                slot.seq = slot.seq.wrapping_add(1);
+                context.frame.1.notify_all();
+            }
         }
         1 => {
             if let Some(callback) = &context.audio {
@@ -115,7 +140,10 @@ fn receive_data(context: &Context, kind: i32, data: &[u8], age: f64) {
                 callback(now.checked_sub(Duration::from_secs_f64(age)).unwrap_or(now), values);
             }
         }
-        2 => { if let Ok(mut error) = context.error.lock() { *error = String::from_utf8_lossy(data).into_owned(); } }
+        2 => {
+            if let Ok(mut error) = context.error.lock() { *error = String::from_utf8_lossy(data).into_owned(); }
+            context.frame.1.notify_all();
+        }
         _ => {}
     }
 }
@@ -125,8 +153,13 @@ struct Native {
 }
 impl Native {
     fn new(config: Config, audio: Option<AudioCallback>) -> Result<Self, String> {
-        let mut context = Box::new(Context { frame: Arc::new(Mutex::new(None)), error: Arc::new(Mutex::new(String::new())),
-            expected: config.output_width as usize * config.output_height as usize * 4, audio });
+        let expected = expected_frame_len(config.mode, config.output_width, config.output_height);
+        let mut context = Box::new(Context {
+            frame: Arc::new((Mutex::new(FrameSlot::default()), Condvar::new())),
+            error: Arc::new(Mutex::new(String::new())),
+            expected,
+            audio,
+        });
         let json = CString::new(serde_json::to_vec(&config).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let mut error = [0 as c_char; 2048];
         let handle = unsafe { whispera_capture_start(json.as_ptr(), receive, (&mut *context as *mut Context).cast(), error.as_mut_ptr(), error.len()) };
@@ -139,13 +172,42 @@ impl Native {
         let error = self.context.error.lock().map_err(|_| "Captura ocupada")?;
         if error.is_empty() { Ok(()) } else { Err(error.clone()) }
     }
-    fn first_frame(&self) -> Result<Arc<Vec<u8>>, String> {
-        let start = Instant::now();
+    fn wait_first_frame(&self) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut slot = self.context.frame.0.lock().map_err(|_| "Captura ocupada")?;
         loop {
             self.error()?;
-            if let Some(frame) = self.context.frame.lock().map_err(|_| "Captura ocupada")?.clone() { return Ok(frame); }
-            if start.elapsed() > Duration::from_secs(10) { return Err("ScreenCaptureKit no entrego una imagen a tiempo".into()); }
-            std::thread::sleep(Duration::from_millis(10));
+            if slot.has_frame { return Ok(()); }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Err("ScreenCaptureKit no entrego una imagen a tiempo".into());
+            };
+            let (next, _) = self
+                .context
+                .frame
+                .1
+                .wait_timeout(slot, remaining.min(Duration::from_millis(250)))
+                .map_err(|_| "Captura ocupada")?;
+            slot = next;
+        }
+    }
+    fn take_first_frame(&self) -> Result<Vec<u8>, String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut slot = self.context.frame.0.lock().map_err(|_| "Captura ocupada")?;
+        loop {
+            self.error()?;
+            if slot.has_frame {
+                return Ok(std::mem::take(&mut slot.latest));
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Err("ScreenCaptureKit no entrego una imagen a tiempo".into());
+            };
+            let (next, _) = self
+                .context
+                .frame
+                .1
+                .wait_timeout(slot, remaining.min(Duration::from_millis(250)))
+                .map_err(|_| "Captura ocupada")?;
+            slot = next;
         }
     }
 }
@@ -153,7 +215,7 @@ impl Drop for Native { fn drop(&mut self) { unsafe { whispera_capture_stop(self.
 
 pub fn snapshot(region: Region, ink: bool) -> Result<Vec<u8>, String> {
     let native = Native::new(config(region, (region.width, region.height), "snapshot", ink)?, None)?;
-    Ok((*native.first_frame()?).clone())
+    native.take_first_frame()
 }
 
 pub struct AudioStream { native: Native }
@@ -180,19 +242,34 @@ impl Video {
             return Err(format!("No se pudo preparar el pipe de video: {}", io::Error::last_os_error()));
         }
         let native = Native::new(config(region, size, "video", true)?, None)?;
-        native.first_frame()?;
+        native.wait_first_frame()?;
         let frames = native.context.frame.clone();
+        let expected = native.context.expected;
         let error = native.context.error.clone();
         let worker_error = error.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let started = Instant::now();
         let writer = std::thread::spawn(move || {
-            let mut count = 0u64;
+            const FRAME_INTERVAL: Duration = Duration::from_nanos(33_333_333);
+            // Reusable ping-pong buffer avoids 12-33 MB/frame heap churn under 30 fps capture.
+            let mut send_buf = Vec::with_capacity(expected);
+            let mut last_seq = 0u64;
+            let mut next_tick = started;
             while !worker_stop.load(Ordering::Acquire) {
-                let frame = frames.lock().ok().and_then(|frame| frame.clone());
-                if let Some(frame) = frame {
-                    match super::capture_geometry::write_frame(&mut input, &frame, &worker_stop, Duration::from_secs(2)) {
+                if let Ok(mut slot) = frames.0.lock() {
+                    if slot.has_frame && slot.seq != last_seq {
+                        std::mem::swap(&mut slot.latest, &mut send_buf);
+                        last_seq = slot.seq;
+                    }
+                }
+                if !send_buf.is_empty() {
+                    match super::capture_geometry::write_frame_fd(
+                        &mut input,
+                        &send_buf,
+                        &worker_stop,
+                        Duration::from_secs(10),
+                    ) {
                         Ok(true) => {}
                         Ok(false) => break,
                         Err(e) => {
@@ -200,15 +277,20 @@ impl Video {
                             break;
                         }
                     }
-                    count += 1;
                 }
-                // Repeat the most recent complete image when the desktop is idle.
-                // This keeps video time, audio time and one-second replay segments aligned.
-                let deadline = started + Duration::from_secs_f64(count as f64 / 30.);
-                if let Some(delay) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(delay); }
-                if started.elapsed().as_secs_f64() - count as f64 / 30. > 2. {
-                    if let Ok(mut error) = worker_error.lock() { *error = "El codificador no puede mantener 30 FPS".into(); }
-                    break;
+                // Repeat the most recent complete frame when the desktop is idle, and
+                // coalesce/skip stale frame slots under backpressure instead of aborting:
+                // FFmpeg (-use_wallclock_as_timestamps 1 + -fps_mode cfr -r 30) keeps exact A/V sync.
+                next_tick += FRAME_INTERVAL;
+                let now = Instant::now();
+                if let Some(delay) = next_tick.checked_duration_since(now) {
+                    let mut remaining = delay;
+                    while !remaining.is_zero() && !worker_stop.load(Ordering::Acquire) {
+                        std::thread::sleep(remaining.min(Duration::from_millis(15)));
+                        remaining = next_tick.saturating_duration_since(Instant::now());
+                    }
+                } else {
+                    next_tick = now;
                 }
             }
             // Closing stdin is the FFmpeg EOF; never write `q` into raw video.
@@ -252,7 +334,12 @@ mod tests {
         assert_eq!(config(b, (100, 100), "snapshot", false).unwrap().x, 160.);
     }
     fn context(audio: Option<AudioCallback>) -> Context {
-        Context { frame: Arc::new(Mutex::new(None)), error: Arc::new(Mutex::new(String::new())), expected: 4, audio }
+        Context {
+            frame: Arc::new((Mutex::new(FrameSlot::default()), Condvar::new())),
+            error: Arc::new(Mutex::new(String::new())),
+            expected: 4,
+            audio,
+        }
     }
     #[test]
     fn ffi_copies_frame_bytes_before_swift_reuses_the_buffer() {
@@ -260,7 +347,15 @@ mod tests {
         let mut bytes = [1, 2, 3, 4];
         unsafe { receive((&mut context as *mut Context).cast(), 0, bytes.as_ptr(), bytes.len(), 0.); }
         bytes.fill(0);
-        assert_eq!(context.frame.lock().unwrap().as_deref().unwrap().as_slice(), &[1, 2, 3, 4]);
+        let first_ptr = context.frame.0.lock().unwrap().latest.as_ptr();
+        assert_eq!(context.frame.0.lock().unwrap().latest.as_slice(), &[1, 2, 3, 4]);
+        let next = [5, 6, 7, 8];
+        unsafe { receive((&mut context as *mut Context).cast(), 0, next.as_ptr(), next.len(), 0.); }
+        let slot = context.frame.0.lock().unwrap();
+        assert_eq!(slot.latest.as_slice(), &[5, 6, 7, 8]);
+        assert_eq!(slot.latest.as_ptr(), first_ptr);
+        assert_eq!(expected_frame_len("video", 1920, 1080), 1920 * 1080 * 3 / 2);
+        assert_eq!(expected_frame_len("snapshot", 1920, 1080), 1920 * 1080 * 4);
     }
     #[test]
     fn consumer_panic_cannot_cross_the_capture_ffi() {

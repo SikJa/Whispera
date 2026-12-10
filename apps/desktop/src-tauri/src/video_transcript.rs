@@ -40,18 +40,20 @@ impl Drop for TranscriptJob {
         active.retain(|path| path != &self.0);
     }
 }
-// Retain the one-second recovery poll, but start newly queued work immediately.
+// Pure event-driven wakeup: zero idle wakeups or SQLite polling when the queue is empty.
 struct QueueWake { pending: Mutex<bool>, ready: Condvar }
 impl QueueWake {
     const fn new() -> Self { Self { pending: Mutex::new(false), ready: Condvar::new() } }
-    fn notify(&self) { let mut pending=self.pending.lock().unwrap_or_else(|e|e.into_inner()); *pending=true; self.ready.notify_one(); }
+    fn notify(&self) { let mut pending=self.pending.lock().unwrap_or_else(|e|e.into_inner()); *pending=true; self.ready.notify_all(); }
     fn wait(&self) {
         let pending=self.pending.lock().unwrap_or_else(|e|e.into_inner());
-        let (mut pending,_)=self.ready.wait_timeout_while(pending,Duration::from_secs(1),|p|!*p).unwrap_or_else(|e|e.into_inner());
+        let mut pending=self.ready.wait_while(pending,|p|!*p).unwrap_or_else(|e|e.into_inner());
         *pending=false;
     }
 }
 static WORK_WAKE: QueueWake = QueueWake::new();
+#[allow(dead_code)]
+pub fn wake() { WORK_WAKE.notify(); }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Transcript {
     pub status: String,
@@ -366,17 +368,22 @@ pub fn start(app: &tauri::AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let store = app.state::<Store>();
-        if let Ok(queue) = store.get::<Vec<PathBuf>>("video_transcript_queue") {
-            for path in queue {
-                if let Ok(mut t) = get(&store, &path) {
+        let has_pending = if let Ok(queue) = store.get::<Vec<PathBuf>>("video_transcript_queue") {
+            for path in &queue {
+                if let Ok(mut t) = get(&store, path) {
                     if t.status == "processing" {
                         t.status = "pending".into();
-                        let _ = store.put(&key(&path), &t);
+                        let _ = store.put(&key(path), &t);
                     }
                 }
             }
+            !queue.is_empty()
+        } else {
+            false
+        };
+        if has_pending {
+            WORK_WAKE.notify();
         }
-        WORK_WAKE.notify();
         loop {
             WORK_WAKE.wait();
             if !recording_enabled(&store) {

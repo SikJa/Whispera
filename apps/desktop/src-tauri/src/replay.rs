@@ -132,7 +132,7 @@ pub(crate) fn command(binary:&Path)->Command{
     command
 }
 pub(crate) fn encoder_args(encoder:&str)->Vec<&'static str>{match encoder{
-    "h264_videotoolbox"=>vec!["-c:v","h264_videotoolbox","-allow_sw","0","-b:v","5M","-maxrate","8M","-bufsize","8M"],
+    "h264_videotoolbox"=>vec!["-c:v","h264_videotoolbox","-realtime","1","-allow_sw","0","-b:v","5M","-maxrate","8M","-bufsize","8M"],
     "h264_nvenc"=>vec!["-c:v","h264_nvenc","-forced-idr","1","-preset","p4","-rc","vbr","-cq","20","-b:v","5M","-maxrate","8M","-bufsize","8M"],
     "h264_amf"=>vec!["-c:v","h264_amf","-quality","speed","-rc","cqp","-qp_i","20","-qp_p","22"],
     "h264_qsv"=>vec!["-c:v","h264_qsv","-forced_idr","1","-preset","veryfast","-global_quality","22"],
@@ -179,26 +179,61 @@ struct Screen{x:i32,y:i32,width:u32,height:u32,name:String,
     region:crate::screen::Region,
 }
 #[cfg(target_os="macos")]
-fn dda_index(_name:&str)->Option<u32>{None}
+pub(crate) fn dda_index(_name:&str)->Option<u32>{None}
 #[cfg(windows)]
-fn dda_index(name:&str)->Option<u32>{
+pub(crate) fn dda_index(name:&str)->Option<u32>{
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1,IDXGIFactory1};
     unsafe{let factory:IDXGIFactory1=CreateDXGIFactory1().ok()?;let adapter=factory.EnumAdapters1(0).ok()?;
         for index in 0..16{let Ok(output)=adapter.EnumOutputs(index)else{break};let desc=output.GetDesc().ok()?;
             let len=desc.DeviceName.iter().position(|c|*c==0).unwrap_or(desc.DeviceName.len());if String::from_utf16_lossy(&desc.DeviceName[..len])==name{return Some(index);}}
     }None
 }
+/// Finds the DXGI output index and monitor-local offset when `x,y,width,height`
+/// lies completely inside a single DXGI output on the primary adapter.
+#[cfg(windows)]
+pub(crate) fn dda_region_output(x:i32,y:i32,width:u32,height:u32)->Option<(u32,i32,i32)>{
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1,IDXGIFactory1};
+    let right=(x as i64).checked_add(width as i64)?;
+    let bottom=(y as i64).checked_add(height as i64)?;
+    unsafe{
+        let factory:IDXGIFactory1=CreateDXGIFactory1().ok()?;
+        let adapter=factory.EnumAdapters1(0).ok()?;
+        for index in 0..16{
+            let Ok(output)=adapter.EnumOutputs(index)else{break};
+            let Ok(desc)=output.GetDesc()else{continue};
+            let rect=desc.DesktopCoordinates;
+            if (x as i64)>=rect.left as i64 && (y as i64)>=rect.top as i64
+                && right<=rect.right as i64 && bottom<=rect.bottom as i64 {
+                let len=desc.DeviceName.iter().position(|c|*c==0).unwrap_or(desc.DeviceName.len());
+                let name=String::from_utf16_lossy(&desc.DeviceName[..len]);
+                let idx=dda_index(&name).unwrap_or(index);
+                return Some((idx,x-rect.left,y-rect.top));
+            }
+        }
+    }
+    None
+}
 fn dimensions(width:u32,height:u32)->(u32,u32){let scale=(1920./width.max(1) as f64).min(1080./height.max(1) as f64).min(1.);((width as f64*scale) as u32/2*2,(height as f64*scale) as u32/2*2)}
 fn capture_command(binary:&Path,screen:&Screen,encoder:&str,dir:&Path,dda:Option<u32>)->Result<Command,String>{
     let mut cmd=command(binary);cmd.args(["-hide_banner","-loglevel","error","-y"]);
-    #[cfg(windows)]
-    if let Some(index)=dda{cmd.args(["-f","lavfi","-i"]).arg(format!("ddagrab=output_idx={index}:framerate=30:draw_mouse=1"));}
-    else{cmd.args(["-f","gdigrab","-framerate","30","-probesize","32","-analyzeduration","0","-draw_mouse","1","-offset_x"]).arg(screen.x.to_string()).arg("-offset_y").arg(screen.y.to_string()).arg("-video_size").arg(format!("{}x{}",screen.width,screen.height)).args(["-i","desktop"]);}
     let (width,height)=dimensions(screen.width,screen.height);
+    #[cfg(windows)]
+    {
+        if let Some(index)=dda{cmd.args(["-f","lavfi","-i"]).arg(format!("ddagrab=output_idx={index}:framerate=30:draw_mouse=1"));}
+        else{cmd.args(["-f","gdigrab","-framerate","30","-probesize","32","-analyzeduration","0","-draw_mouse","1","-offset_x"]).arg(screen.x.to_string()).arg("-offset_y").arg(screen.y.to_string()).arg("-video_size").arg(format!("{}x{}",screen.width,screen.height)).args(["-i","desktop"]);}
+        let scale=if (screen.width,screen.height)!=(width,height){format!("scale={width}:{height},")}else{String::new()};
+        let filter=format!("{}{scale}format=nv12,setpts=PTS-STARTPTS",if dda.is_some(){"hwdownload,format=bgra,"}else{""});
+        cmd.args(["-vf",&filter]);
+    }
     #[cfg(target_os="macos")]
-    cmd.args(["-f","rawvideo","-pixel_format","bgra","-video_size",&format!("{width}x{height}"),"-framerate","30","-i","pipe:0"]);
-    let filter=format!("{}scale={width}:{height},format=nv12,setpts=PTS-STARTPTS",if dda.is_some(){"hwdownload,format=bgra,"}else{""});
-    cmd.args(["-vf",&filter,"-an"]).args(encoder_args(encoder)).args(["-g","30","-bf","0","-force_key_frames","expr:gte(t,n_forced*1)","-f","segment","-segment_time","1","-segment_format","mpegts","-reset_timestamps","1","-segment_list_type","csv","-segment_list_size","610","-segment_list"]).arg(dir.join("index.csv")).args(["-progress","pipe:1","-stats_period","0.25"]).arg(dir.join("part-%09d.ts")).stdin(if cfg!(target_os="macos"){Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::from(fs::File::create(dir.join("capture.log")).map_err(|e|e.to_string())?));Ok(cmd)
+    {
+        let _=dda;
+        cmd.args(["-use_wallclock_as_timestamps","1","-f","rawvideo","-pixel_format","nv12","-video_size",&format!("{width}x{height}"),"-i","pipe:0","-vf","setpts=PTS-STARTPTS"]);
+    }
+    cmd.arg("-an").args(encoder_args(encoder));
+    #[cfg(target_os="macos")]
+    cmd.args(["-pix_fmt","nv12","-fps_mode","cfr","-r","30"]);
+    cmd.args(["-g","30","-bf","0","-force_key_frames","expr:gte(t,n_forced*1)","-f","segment","-segment_time","1","-segment_format","mpegts","-reset_timestamps","1","-segment_list_type","csv","-segment_list_size","610","-segment_list"]).arg(dir.join("index.csv")).args(["-progress","pipe:1","-stats_period","0.25"]).arg(dir.join("part-%09d.ts")).stdin(if cfg!(target_os="macos"){Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::from(fs::File::create(dir.join("capture.log")).map_err(|e|e.to_string())?));Ok(cmd)
 }
 struct Temporary{path:PathBuf}
 impl Drop for Temporary{fn drop(&mut self){let _=fs::remove_dir_all(&self.path);}}

@@ -60,7 +60,11 @@ async fn fetch_update(app:&tauri::AppHandle)->Result<Option<Update>,String>{
         let routes=if recovery{match crate::update_transport::recovery_routes().await{Ok(routes)=>routes,Err(e)=>{last=e;continue;}}}else{vec![]};
         let exit_app=app.clone();
         let builder=app.updater_builder().timeout(Duration::from_secs(20))
-            .on_before_exit(move||crate::engine::shutdown(&exit_app));
+            .on_before_exit(move||{
+                crate::engine::shutdown(&exit_app);
+                #[cfg(windows)]
+                crate::lifecycle::clean_exit();
+            });
         #[cfg(windows)]
         let builder={
             let exe=std::env::current_exe().map_err(|e|e.to_string())?;
@@ -154,15 +158,81 @@ pub async fn updater_install(app:tauri::AppHandle,window:tauri::WebviewWindow)->
             prune_backups(&backup_dir,5);
             change(&handle,|s|{s.phase="installing".into();s.downloaded=bytes.len() as u64;s.total=Some(bytes.len() as u64);});
             crate::replay::stop(&handle);
-            update.install(bytes).map_err(|e|format!("No se pudo iniciar la instalación: {e}"))?;
+            // Persist reopen flag before installing so the updated instance opens Settings on startup.
+            let _=handle.state::<crate::storage::Store>().put("reopen_settings_after_update",&true);
+            if let Err(e)=update.install(bytes){
+                let _=handle.state::<crate::storage::Store>().put("reopen_settings_after_update",&false);
+                return Err(format!("No se pudo iniciar la instalación: {e}"));
+            }
             #[cfg(target_os="macos")]
-            { crate::engine::shutdown(&handle); handle.restart(); }
+            {
+                let bundle=app_bundle_path();
+                if let Some(ref app_bundle)=bundle{
+                    fix_bundle_permissions(app_bundle);
+                }
+                crate::engine::shutdown(&handle);
+                crate::lifecycle::clean_exit();
+                tauri_plugin_single_instance::destroy(&handle);
+                if let Some(ref app_bundle)=bundle{
+                    if spawn_macos_relaunch(app_bundle).is_ok(){
+                        handle.exit(0);
+                        return Ok(());
+                    }
+                }
+                handle.restart();
+            }
             #[cfg(not(target_os="macos"))]
             Ok(())
         }).await.map_err(|e|e.to_string())?
     }.await;
     if let Err(ref e)=result {change(&app,|s|{s.phase="available".into();s.error=e.clone();});}
     result
+}
+#[cfg(target_os="macos")]
+fn app_bundle_path()->Option<std::path::PathBuf>{
+    std::env::current_exe().ok().and_then(|exe|{
+        exe.ancestors()
+            .find(|p|p.extension().and_then(|e|e.to_str())==Some("app"))
+            .map(|p|p.to_path_buf())
+    })
+}
+#[cfg(target_os="macos")]
+fn fix_bundle_permissions(bundle:&std::path::Path){
+    use std::os::unix::fs::PermissionsExt;
+    for path in [bundle.to_path_buf(),bundle.join("Contents"),bundle.join("Contents/MacOS")]{
+        if let Ok(meta)=std::fs::metadata(&path){
+            if (meta.permissions().mode()&0o777)==0o700{
+                let _=std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+}
+#[cfg(target_os="macos")]
+fn spawn_macos_relaunch(bundle:&std::path::Path)->std::io::Result<()>{
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command,Stdio};
+    unsafe extern "C" {
+        fn setsid()->std::ffi::c_int;
+    }
+    let pid=std::process::id().to_string();
+    let mut cmd=Command::new("/bin/sh");
+    cmd.args([
+        "-c",
+        "pid=\"$1\"; app=\"$2\"; i=0; while [ \"$i\" -lt 20 ] && /bin/kill -0 \"$pid\" 2>/dev/null; do /bin/sleep 0.1; i=$((i + 1)); done; exec /usr/bin/open -n \"$app\" --args --settings",
+        "whispera-relaunch",
+    ])
+    .arg(&pid)
+    .arg(bundle)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    unsafe{
+        cmd.pre_exec(||{
+            let _=setsid();
+            Ok(())
+        });
+    }
+    cmd.spawn().map(|_|())
 }
 // Every installed release leaves a full profile copy; keep only the newest ones.
 fn prune_backups(directory:&std::path::Path,keep:usize){

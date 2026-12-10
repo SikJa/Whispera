@@ -30,23 +30,96 @@ pub fn stereo_pcm(data: &[u8]) -> Option<Vec<i16>> {
     }).collect())
 }
 
-/// The writer must be nonblocking. Finish an in-flight frame before EOF, but
-/// bound even a partial write so a stuck encoder cannot strand the capture thread.
-pub fn write_frame(output: &mut impl Write, frame: &[u8], stop: &AtomicBool, timeout: Duration) -> io::Result<bool> {
+#[cfg(unix)]
+#[repr(C)]
+struct PollFd {
+    fd: std::ffi::c_int,
+    events: i16,
+    revents: i16,
+}
+#[cfg(unix)]
+const POLLOUT: i16 = 0x0004;
+#[cfg(unix)]
+const POLLERR: i16 = 0x0008;
+#[cfg(unix)]
+const POLLHUP: i16 = 0x0010;
+#[cfg(unix)]
+const POLLNVAL: i16 = 0x0020;
+#[cfg(target_os = "macos")]
+type Nfds = std::ffi::c_uint;
+#[cfg(all(unix, not(target_os = "macos")))]
+type Nfds = std::ffi::c_ulong;
+#[cfg(unix)]
+unsafe extern "C" {
+    fn poll(fds: *mut PollFd, nfds: Nfds, timeout: std::ffi::c_int) -> std::ffi::c_int;
+}
+
+#[cfg(unix)]
+fn wait_writable(fd: std::os::fd::RawFd, remaining: Duration) -> io::Result<()> {
+    let ms = remaining.as_millis().clamp(1, 20) as std::ffi::c_int;
+    let mut pfd = PollFd { fd, events: POLLOUT, revents: 0 };
+    let rc = unsafe { poll(&mut pfd, 1, ms) };
+    if rc < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            return Ok(());
+        }
+        return Err(error);
+    }
+    if rc > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 {
+        return Err(io::Error::new(io::ErrorKind::BrokenPipe, "Video pipe closed"));
+    }
+    Ok(())
+}
+
+fn write_frame_with(
+    output: &mut impl Write,
+    frame: &[u8],
+    stop: &AtomicBool,
+    timeout: Duration,
+    mut wait: impl FnMut(Duration) -> io::Result<()>,
+) -> io::Result<bool> {
     let started = Instant::now();
     let mut offset = 0;
     while offset < frame.len() {
         if offset == 0 && stop.load(Ordering::Acquire) { return Ok(false); }
-        if started.elapsed() >= timeout { return Err(io::ErrorKind::TimedOut.into()); }
+        let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
+            return Err(io::ErrorKind::TimedOut.into());
+        };
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         match output.write(&frame[offset..]) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(count) => offset += count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => wait(remaining)?,
             Err(error) => return Err(error),
         }
     }
     Ok(true)
+}
+
+/// The writer must be nonblocking. Finish an in-flight frame before EOF, but
+/// bound even a partial write so a stuck encoder cannot strand the capture thread.
+pub fn write_frame(output: &mut impl Write, frame: &[u8], stop: &AtomicBool, timeout: Duration) -> io::Result<bool> {
+    write_frame_with(output, frame, stop, timeout, |remaining| {
+        std::thread::sleep(remaining.min(Duration::from_millis(1)));
+        Ok(())
+    })
+}
+
+/// Nonblocking pipe write backed by POSIX `poll(POLLOUT)` instead of 1 ms sleeps,
+/// waking immediately when FFmpeg drains the pipe buffer.
+#[cfg(unix)]
+pub fn write_frame_fd(
+    output: &mut (impl Write + std::os::fd::AsRawFd),
+    frame: &[u8],
+    stop: &AtomicBool,
+    timeout: Duration,
+) -> io::Result<bool> {
+    let fd = output.as_raw_fd();
+    write_frame_with(output, frame, stop, timeout, |remaining| wait_writable(fd, remaining))
 }
 
 /// Align a timestamped PCM block to an output timeline without appending overlaps

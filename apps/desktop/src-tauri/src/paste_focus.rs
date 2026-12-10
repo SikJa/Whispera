@@ -23,8 +23,8 @@ mod platform {
                 CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_EditControlTypeId,
             },
             WindowsAndMessaging::{
-                GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsChild, IsWindow,
-                GUITHREADINFO,
+                GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
+                GetWindowThreadProcessId, IsChild, IsWindow, GA_ROOTOWNER, GUITHREADINFO,
             },
         },
     };
@@ -52,7 +52,6 @@ mod platform {
             let _ = std::thread::Builder::new()
                 .name("whispera-input-focus".into())
                 .spawn(move || unsafe {
-                    crate::boost_current_thread();
                     if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
                         return;
                     }
@@ -67,16 +66,30 @@ mod platform {
                     let mut tokens = VecDeque::new();
                     let mut next_token = 0u64;
                     let mut last_seen: Option<(isize, isize)> = None;
+                    let mut idle_ticks = 0u32;
                     loop {
-                        let request = match receiver.recv_timeout(Duration::from_millis(250)) {
+                        let poll = if idle_ticks >= 4 {
+                            Duration::from_millis(1000)
+                        } else {
+                            Duration::from_millis(250)
+                        };
+                        let request = match receiver.recv_timeout(poll) {
                             Ok(request) => Some(request),
                             Err(mpsc::RecvTimeoutError::Timeout) => None,
                             Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         };
+                        if request.is_some() {
+                            idle_ticks = 0;
+                        }
                         // Focus checks must not wait behind another scan of the foreground field.
                         if !matches!(&request, Some(Request::Focus(..))) {
                             let force = matches!(&request, Some(Request::Capture(..)));
-                            remember(&automation, &mut recent, &mut order, &mut last_seen, force);
+                            if remember(&automation, &mut recent, &mut order, &mut last_seen, force)
+                            {
+                                idle_ticks = 0;
+                            } else {
+                                idle_ticks = idle_ticks.saturating_add(1);
+                            }
                         }
                         match request {
                             Some(Request::Capture(hwnd, pid, reply)) => {
@@ -112,14 +125,20 @@ mod platform {
                                     let hwnd = HWND(field.hwnd as _);
                                     let mut pid = 0;
                                     GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                                    let mut focus_pid = 0;
+                                    GetWindowThreadProcessId(
+                                        HWND(field.focus as _),
+                                        Some(&mut focus_pid),
+                                    );
                                     if pid != field.pid
                                         || !IsWindow(Some(hwnd)).as_bool()
                                         || GetForegroundWindow() != hwnd
                                         || (restore
-                                            && !belongs_to_window(
+                                            && !belongs_to_window_with_focus_pid(
                                                 &automation,
                                                 &field.element,
                                                 hwnd,
+                                                focus_pid,
                                             ))
                                     {
                                         return false;
@@ -145,42 +164,81 @@ mod platform {
         });
     }
 
+    unsafe fn hwnd_belongs_to(hwnd: HWND, focus: HWND, hwnd_pid: u32) -> bool {
+        if !IsWindow(Some(focus)).as_bool() {
+            return false;
+        }
+        if focus == hwnd || IsChild(hwnd, focus).as_bool() {
+            return true;
+        }
+        let mut focus_pid = 0;
+        GetWindowThreadProcessId(focus, Some(&mut focus_pid));
+        hwnd_pid != 0 && focus_pid == hwnd_pid && GetAncestor(focus, GA_ROOTOWNER) == hwnd
+    }
+
+    unsafe fn is_application_frame_window(hwnd: HWND) -> bool {
+        let mut buf = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut buf);
+        len > 0
+            && buf[..len as usize]
+                .iter()
+                .copied()
+                .eq("ApplicationFrameWindow".encode_utf16())
+    }
+
     unsafe fn remember(
         automation: &IUIAutomation,
         recent: &mut HashMap<isize, Field>,
         order: &mut VecDeque<isize>,
         last_seen: &mut Option<(isize, isize)>,
         force: bool,
-    ) {
+    ) -> bool {
         let hwnd = GetForegroundWindow();
         let mut pid = 0;
         let thread = GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if thread == 0 || pid == std::process::id() {
-            return;
+            let own = (hwnd.0 as isize, 0);
+            if *last_seen != Some(own) {
+                *last_seen = Some(own);
+            }
+            return false;
         }
         let mut info = GUITHREADINFO {
             cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
         };
-        if GetGUIThreadInfo(thread, &mut info).is_err()
-            || GetForegroundWindow() != hwnd
-            || !IsWindow(Some(info.hwndFocus)).as_bool()
-            || (info.hwndFocus != hwnd && !IsChild(hwnd, info.hwndFocus).as_bool())
-        {
-            return;
+        if GetGUIThreadInfo(thread, &mut info).is_err() || GetForegroundWindow() != hwnd {
+            return false;
+        }
+        // UWP / WinUI3 / Store frames can host input in another thread or XAML island
+        // and report hwndFocus == NULL; fall back to the top-level window handle.
+        if info.hwndFocus.0.is_null() {
+            info.hwndFocus = hwnd;
+        }
+        if !hwnd_belongs_to(hwnd, info.hwndFocus, pid) {
+            return false;
         }
         // Skip cross-process UIA calls on idle ticks while the foreground window
         // and its focused HWND have not changed; Capture still forces a fresh read
         // for apps like browsers where multiple inputs share one HWND.
-        let current = (hwnd.0 as isize, info.hwndFocus.0 as isize);
+        let key = hwnd.0 as isize;
+        let current = (key, info.hwndFocus.0 as isize);
         if !force && *last_seen == Some(current) {
-            return;
+            return false;
         }
         *last_seen = Some(current);
         let Ok(element) = automation.GetFocusedElement() else {
-            return;
+            if GetForegroundWindow() == hwnd {
+                recent.remove(&key);
+                order.retain(|&old| old != key);
+            }
+            return true;
         };
+        let mut focus_pid = 0;
+        GetWindowThreadProcessId(info.hwndFocus, Some(&mut focus_pid));
         // Do not remember generic document/body controls or buttons as text fields.
+        // Also clear any previous field remembered for this window so a stale URL
+        // bar or tab input is never reused after focus moves elsewhere.
         if element.CurrentControlType().ok() != Some(UIA_EditControlTypeId)
             || !element
                 .CurrentIsEnabled()
@@ -190,14 +248,17 @@ mod platform {
                 .CurrentIsKeyboardFocusable()
                 .map(|v| v.as_bool())
                 .unwrap_or(false)
-            || !belongs_to_window(automation, &element, hwnd)
+            || !belongs_to_window_with_focus_pid(automation, &element, hwnd, focus_pid)
         {
-            return;
+            if GetForegroundWindow() == hwnd {
+                recent.remove(&key);
+                order.retain(|&old| old != key);
+            }
+            return true;
         }
         if GetForegroundWindow() != hwnd {
-            return;
+            return true;
         }
-        let key = hwnd.0 as isize;
         recent.insert(
             key,
             Field {
@@ -214,21 +275,43 @@ mod platform {
                 recent.remove(&old);
             }
         }
+        true
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     unsafe fn belongs_to_window(
         automation: &IUIAutomation,
         element: &IUIAutomationElement,
         hwnd: HWND,
     ) -> bool {
+        belongs_to_window_with_focus_pid(automation, element, hwnd, 0)
+    }
+
+    unsafe fn belongs_to_window_with_focus_pid(
+        automation: &IUIAutomation,
+        element: &IUIAutomationElement,
+        hwnd: HWND,
+        focus_pid: u32,
+    ) -> bool {
+        let mut hwnd_pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut hwnd_pid));
+        let allow_cross_pid = is_application_frame_window(hwnd);
         let Ok(walker) = automation.ControlViewWalker() else {
             return false;
         };
         let mut node = element.clone();
-        for _ in 0..32 {
+        for _ in 0..128 {
             if let Ok(native) = node.CurrentNativeWindowHandle() {
                 if !native.0.is_null() {
-                    return native == hwnd || IsChild(hwnd, native).as_bool();
+                    return hwnd_belongs_to(hwnd, native, hwnd_pid);
+                }
+            }
+            if !allow_cross_pid && hwnd_pid != 0 {
+                if let Ok(node_pid) = node.CurrentProcessId() {
+                    let npid = node_pid as u32;
+                    if npid != 0 && npid != hwnd_pid && (focus_pid == 0 || npid != focus_pid) {
+                        return false;
+                    }
                 }
             }
             let Ok(parent) = walker.GetParentElement(&node) else {

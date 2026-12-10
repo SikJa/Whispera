@@ -220,19 +220,50 @@ unsafe extern "system" fn guard_popup(
 
 #[cfg(target_os = "windows")]
 pub fn apply(window: &tauri::WebviewWindow) -> Result<(), String> {
-    apply_as(window, false, false)
+    apply_as(window, false, false, false)
 }
 
 /// A floating window that only shows state and takes clicks, never the keyboard.
 #[cfg(target_os = "windows")]
 pub fn apply_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
-    apply_as(window, true, false)
+    apply_as(window, true, false, false)
 }
 /// Shows a passive floating window via SWP_SHOWWINDOW|SWP_NOACTIVATE so tao's
 /// ShowWindow(SW_SHOW) never steals foreground focus from the target app.
 #[cfg(target_os = "windows")]
 pub fn show_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
-    apply_as(window, true, true)
+    apply_as(window, true, true, true)
+}
+/// Shows an interactive popup window without stealing foreground focus on open
+/// and without clearing its existing Win32 `SetWindowRgn` hit region.
+/// Used by `library`, which commits its blade hit region before showing so
+/// transparent desktop areas stay click-through for drags and outside clicks.
+#[cfg(target_os = "windows")]
+pub fn show_preserving_region(window: &tauri::WebviewWindow) -> Result<(), String> {
+    apply_as(window, false, true, false)
+}
+#[cfg(target_os = "windows")]
+fn hide_passive_on_main(window: &tauri::WebviewWindow) -> Result<(), String> {
+    let raw = window.hwnd().map_err(|e| e.to_string())?;
+    let hwnd = HWND(raw.0);
+    unsafe {
+        let empty = CreateRectRgn(0, 0, 0, 0);
+        if !empty.0.is_null() && SetWindowRgn(hwnd, Some(empty), false) == 0 {
+            let _ = DeleteObject(empty.into());
+        }
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    let _ = window.hide();
+    Ok(())
 }
 /// Synchronously hides a passive floating window on its owning thread and collapses
 /// its Win32 hit region to 0x0 so an invisible HWND can never intercept clicks underneath.
@@ -242,14 +273,38 @@ pub fn hide_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     window
         .run_on_main_thread(move || {
+            let _ = send.send(hide_passive_on_main(&window_copy));
+        })
+        .map_err(|e| e.to_string())?;
+    receive.recv().map_err(|e| e.to_string())?
+}
+/// Non-blocking hide variant for callers that do not need to wait on the UI thread.
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+pub fn hide_passive_async(window: &tauri::WebviewWindow) -> Result<(), String> {
+    let window_copy = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let _ = hide_passive_on_main(&window_copy);
+        })
+        .map_err(|e| e.to_string())
+}
+/// Toggles `WS_EX_NOACTIVATE` on a floating popup window so passive overlays can
+/// temporarily accept keyboard focus (e.g. search inputs) and return to passive mode.
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+pub fn set_activatable(window: &tauri::WebviewWindow, activatable: bool) -> Result<(), String> {
+    let window_copy = window.clone();
+    let passive = !activatable;
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    window
+        .run_on_main_thread(move || {
             let result = window_copy.hwnd().map_err(|e| e.to_string()).and_then(|raw| {
                 let hwnd = HWND(raw.0);
                 unsafe {
-                    let empty = CreateRectRgn(0, 0, 0, 0);
-                    if !empty.0.is_null() && SetWindowRgn(hwnd, Some(empty), false) == 0 {
-                        let _ = DeleteObject(empty.into());
-                    }
-                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    let _ = SetWindowSubclass(hwnd, Some(guard_popup), SUBCLASS_ID, usize::from(passive));
+                    let extended = extended_style(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32, passive);
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, extended as isize);
                     let _ = SetWindowPos(
                         hwnd,
                         None,
@@ -257,10 +312,9 @@ pub fn hide_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
                         0,
                         0,
                         0,
-                        SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE,
                     );
                 }
-                let _ = window_copy.hide();
                 Ok(())
             });
             let _ = send.send(result);
@@ -278,12 +332,27 @@ pub fn show_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
     window.show().map_err(|e| e.to_string())
 }
 #[cfg(target_os = "macos")]
+pub fn show_preserving_region(window: &tauri::WebviewWindow) -> Result<(), String> {
+    apply(window)?;
+    window.show().map_err(|e| e.to_string())
+}
+#[cfg(target_os = "macos")]
 pub fn hide_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
     window.hide().map_err(|e| e.to_string())
 }
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+pub fn hide_passive_async(window: &tauri::WebviewWindow) -> Result<(), String> {
+    window.hide().map_err(|e| e.to_string())
+}
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+pub fn set_activatable(_window: &tauri::WebviewWindow, _activatable: bool) -> Result<(), String> {
+    Ok(())
+}
 
 #[cfg(target_os = "windows")]
-fn apply_as(window: &tauri::WebviewWindow, passive: bool, show: bool) -> Result<(), String> {
+fn apply_as(window: &tauri::WebviewWindow, passive: bool, show: bool, clear_region: bool) -> Result<(), String> {
     let window_copy = window.clone();
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     // Comctl32 subclass installation must run on the HWND's owning thread.
@@ -292,7 +361,7 @@ fn apply_as(window: &tauri::WebviewWindow, passive: bool, show: bool) -> Result<
             let result = window_copy
                 .hwnd()
                 .map_err(|e| e.to_string())
-                .and_then(|raw| apply_native(HWND(raw.0), passive, show));
+                .and_then(|raw| apply_native(HWND(raw.0), passive, show, clear_region));
             let _ = send.send(result);
         })
         .map_err(|e| e.to_string())?;
@@ -300,7 +369,7 @@ fn apply_as(window: &tauri::WebviewWindow, passive: bool, show: bool) -> Result<
 }
 
 #[cfg(target_os = "windows")]
-fn apply_native(hwnd: HWND, passive: bool, show: bool) -> Result<(), String> {
+fn apply_native(hwnd: HWND, passive: bool, show: bool, clear_region: bool) -> Result<(), String> {
     unsafe {
         if !SetWindowSubclass(hwnd, Some(guard_popup), SUBCLASS_ID, usize::from(passive)).as_bool() {
             return Err("Could not protect floating window styles".into());
@@ -325,8 +394,10 @@ fn apply_native(hwnd: HWND, passive: bool, show: bool) -> Result<(), String> {
         );
         let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE;
         if show {
-            // Clear any 0x0 hidden region so the window paints immediately before recorder_region snaps tightly.
-            let _ = SetWindowRgn(hwnd, None, false);
+            if clear_region {
+                // Clear any 0x0 hidden region so the window paints immediately before recorder_region snaps tightly.
+                let _ = SetWindowRgn(hwnd, None, false);
+            }
             flags |= SWP_SHOWWINDOW;
         }
         SetWindowPos(
@@ -368,5 +439,47 @@ mod tests {
         assert_eq!(extended_style(0x00240300, false) & NO_ACTIVATE, 0);
         assert_ne!(extended_style(0x00240300, true) & NO_ACTIVATE, 0);
         assert_eq!(extended_style(0x00240300, true) & !NO_ACTIVATE, popup_styles(0, 0x00240300).1);
+    }
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn show_preserving_region_keeps_preinstalled_hit_region() {
+        use windows::{
+            core::w,
+            Win32::{
+                Foundation::RECT,
+                Graphics::Gdi::{GetRgnBox, GetWindowRgn},
+                System::LibraryLoader::GetModuleHandleW,
+                UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP},
+            },
+        };
+        unsafe {
+            let instance = GetModuleHandleW(None).unwrap();
+            let hwnd = CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("WhisperaRegionTest"),
+                WS_POPUP,
+                0,
+                0,
+                400,
+                400,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )
+            .unwrap();
+            let region = CreateRectRgn(0, 0, 120, 300);
+            assert_ne!(SetWindowRgn(hwnd, Some(region), false), 0);
+            apply_native(hwnd, false, true, false).unwrap();
+            let probe = CreateRectRgn(0, 0, 0, 0);
+            let kind = GetWindowRgn(hwnd, probe);
+            let mut box_rect = RECT::default();
+            GetRgnBox(probe, &mut box_rect);
+            let _ = DeleteObject(probe.into());
+            let _ = DestroyWindow(hwnd);
+            assert_ne!(kind.0, 0, "SetWindowRgn must stay installed when clear_region=false");
+            assert_eq!((box_rect.left, box_rect.top, box_rect.right, box_rect.bottom), (0, 0, 120, 300));
+        }
     }
 }

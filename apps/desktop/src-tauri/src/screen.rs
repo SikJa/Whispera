@@ -17,6 +17,9 @@ use std::{
 use tauri::{Emitter, Manager, State};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+#[path = "screen_native_select.rs"]
+#[cfg(target_os = "windows")]
+mod native_select;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Preferences {
@@ -224,7 +227,32 @@ pub(crate) fn place_window(window: &tauri::WebviewWindow, region: Region) -> Res
         SetWindowPos(hwnd, None, region.x, region.y, region.width as i32, region.height as i32, SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER).map_err(|e| e.to_string())
     }
 }
+#[cfg(windows)]
+pub(crate) fn close_native_select(secondary: bool) {
+    native_select::close(secondary);
+}
+#[cfg(not(windows))]
+pub(crate) fn close_native_select(_secondary: bool) {}
+#[cfg(windows)]
+pub(crate) fn update_native_backdrop(secondary: bool, region: Region) {
+    native_select::update_backdrop_rect(secondary, region);
+}
+#[cfg(not(windows))]
+pub(crate) fn update_native_backdrop(_secondary: bool, _region: Region) {}
+#[cfg(windows)]
+pub(crate) fn native_backdrop_active(secondary: bool) -> bool {
+    native_select::is_active(secondary)
+}
+#[cfg(not(windows))]
+pub(crate) fn native_backdrop_active(_secondary: bool) -> bool {
+    false
+}
+#[cfg(windows)]
+pub(crate) fn lower_native_backdrop(secondary: bool, hwnd: windows::Win32::Foundation::HWND) {
+    native_select::lower_below(secondary, hwnd);
+}
 fn hide_selectors(app: &tauri::AppHandle, screen: &Screen) {
+    close_native_select(screen.secondary);
     screen.selection_ready.store(false, Ordering::SeqCst);
     if let Ok(mut started) = screen.selection_started.lock() { *started = None; }
     let generation = screen.frozen_generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -537,52 +565,49 @@ fn select_locked(app: &tauri::AppHandle, screen: &Screen, kind: &str) -> Result<
         return Err(format!("Ya hay una grabacion o seleccion de pantalla (estado: {phase})"));
     }
     crate::library::hide(app)?;
-    if kind != "image" { warm_encoder(&ffmpeg(app)?); }
+    if kind != "image" {
+        let binary = ffmpeg(app)?;
+        std::thread::spawn(move || {
+            #[cfg(windows)]
+            let _ = crate::replay::hardware_encoder(&binary);
+            warm_encoder(&binary);
+        });
+    }
     let monitors = app.available_monitors().map_err(|e| e.to_string())?;
     if monitors.is_empty() {
         return Err("No hay pantallas disponibles".into());
     }
-    // Freeze before activation can dismiss a menu in the target app.
-    let mut snapshots = std::collections::HashMap::new();
+    #[cfg(windows)]
     if kind == "image" {
-        #[cfg(windows)]
-        let ink_visible = if !screen.secondary {
-            app.get_webview_window("screen-ink")
-                .filter(|w| w.is_visible().unwrap_or(false))
-        } else {
-            None
-        };
-        #[cfg(windows)]
-        let _exclude = ink_visible
-            .as_ref()
-            .map(|w| w.hwnd().map_err(|e| e.to_string()).and_then(|h| crate::screen_capture::InkExclusion::new(windows::Win32::Foundation::HWND(h.0))))
-            .transpose()?;
-        #[cfg(windows)]
-        let flush_dwm = ink_visible.is_some();
-        #[cfg(not(windows))]
-        let flush_dwm = false;
-        let mut regions=Vec::new();
-        for monitor in monitors.iter() {
-            #[cfg(windows)]
-            let region = Region { x: monitor.position().x, y: monitor.position().y, width: monitor.size().width, height: monitor.size().height, ..Default::default() };
-            #[cfg(target_os = "macos")]
-            let region = crate::screen_capture::macos::monitor_region(monitor)?;
-            regions.push(region);
-        }
-        // Freeze every monitor at once: one after another, each waited for its own
-        // vsync and copy, a large part of the time before the selector appears.
-        let frames=std::thread::scope(|scope| {
-            let jobs:Vec<_>=regions.iter().map(|&region| scope.spawn(move || crate::screen_capture::freeze_with_flush(region, flush_dwm))).collect();
-            jobs.into_iter().map(|job| job.join().unwrap_or_else(|_| Err("No se pudo congelar la pantalla".into()))).collect::<Result<Vec<_>,String>>()
-        })?;
-        for (index, frame) in frames.into_iter().enumerate() {
-            let frame=std::sync::Arc::new(frame);
-            // Encode the preview while the overlay windows open, not when they ask for it.
-            let warm=frame.clone();std::thread::spawn(move||{let _=warm.preview();});
-            snapshots.insert(format!("{}select-{index}",if screen.secondary {"image-"}else{"screen-"}), frame);
-        }
-
+        return select_image_native(app, screen, &monitors, selection_requested);
     }
+    // Freeze before activation can dismiss a menu in the target app.
+    let snapshots = {
+        #[allow(unused_mut)]
+        let mut map = std::collections::HashMap::new();
+        #[cfg(not(windows))]
+        if kind == "image" {
+            let mut regions=Vec::new();
+            for monitor in monitors.iter() {
+                #[cfg(target_os = "macos")]
+                let region = crate::screen_capture::macos::monitor_region(monitor)?;
+                regions.push(region);
+            }
+            // Freeze every monitor at once: one after another, each waited for its own
+            // vsync and copy, a large part of the time before the selector appears.
+            let frames=std::thread::scope(|scope| {
+                let jobs:Vec<_>=regions.iter().map(|&region| scope.spawn(move || crate::screen_capture::freeze_with_flush(region, false))).collect();
+                jobs.into_iter().map(|job| job.join().unwrap_or_else(|_| Err("No se pudo congelar la pantalla".into()))).collect::<Result<Vec<_>,String>>()
+            })?;
+            for (index, frame) in frames.into_iter().enumerate() {
+                let frame=std::sync::Arc::new(frame);
+                // Encode the preview while the overlay windows open, not when they ask for it.
+                let warm=frame.clone();std::thread::spawn(move||{let _=warm.preview();});
+                map.insert(format!("{}select-{index}",if screen.secondary {"image-"}else{"screen-"}), frame);
+            }
+        }
+        map
+    };
     hide_selectors(app, screen);
     *screen.selection_started.lock().map_err(|_| "Captura ocupada")? = Some(selection_requested);
     if let Ok(mut stages) = screen.selection_stages.lock() { stages.clear(); }
@@ -645,6 +670,403 @@ fn select_locked(app: &tauri::AppHandle, screen: &Screen, kind: &str) -> Result<
     }
     result
 }
+#[cfg(windows)]
+fn select_image_native(
+    app: &tauri::AppHandle,
+    screen: &Screen,
+    monitors: &[tauri::Monitor],
+    selection_requested: Instant,
+) -> Result<(), String> {
+    let ink_visible = if !screen.secondary {
+        app.get_webview_window("screen-ink")
+            .filter(|w| w.is_visible().unwrap_or(false))
+    } else {
+        None
+    };
+    let _exclude = ink_visible
+        .as_ref()
+        .map(|w| {
+            w.hwnd().map_err(|e| e.to_string()).and_then(|h| {
+                crate::screen_capture::InkExclusion::new(windows::Win32::Foundation::HWND(h.0))
+            })
+        })
+        .transpose()?;
+    let flush_dwm = ink_visible.is_some();
+    let monitor_meta: Vec<(Region, f64)> = monitors
+        .iter()
+        .map(|m| {
+            (
+                Region {
+                    x: m.position().x,
+                    y: m.position().y,
+                    width: m.size().width,
+                    height: m.size().height,
+                    ..Default::default()
+                },
+                m.scale_factor(),
+            )
+        })
+        .collect();
+    let frames = std::thread::scope(|scope| {
+        let jobs: Vec<_> = monitor_meta
+            .iter()
+            .map(|&(region, _)| {
+                scope.spawn(move || crate::screen_capture::freeze_with_flush(region, flush_dwm))
+            })
+            .collect();
+        jobs.into_iter()
+            .map(|job| {
+                job.join()
+                    .unwrap_or_else(|_| Err("No se pudo congelar la pantalla".into()))
+            })
+            .collect::<Result<Vec<_>, String>>()
+    })?;
+    let mut snapshots = std::collections::HashMap::with_capacity(frames.len());
+    let mut native_monitors = Vec::with_capacity(frames.len());
+    for (index, frame) in frames.into_iter().enumerate() {
+        let frame = std::sync::Arc::new(frame);
+        let scale = monitor_meta.get(index).map(|m| m.1).unwrap_or(1.0);
+        native_monitors.push(native_select::MonitorSnapshot {
+            index,
+            scale,
+            frame: frame.clone(),
+        });
+        snapshots.insert(
+            format!("{}select-{index}", if screen.secondary { "image-" } else { "screen-" }),
+            frame,
+        );
+    }
+    hide_selectors(app, screen);
+    *screen.selection_started.lock().map_err(|_| "Captura ocupada")? = Some(selection_requested);
+    if let Ok(mut stages) = screen.selection_stages.lock() {
+        stages.clear();
+    }
+    selection_stage(screen, "congelado");
+    *screen.snapshots.lock().map_err(|_| "Captura ocupada")? = snapshots;
+    crate::shortcuts::register(app, "Escape")?;
+    screen.selection_ready.store(true, Ordering::SeqCst);
+    {
+        let mut status = screen.state.lock().map_err(|_| "Estado ocupado")?;
+        status.phase = "selecting".into();
+        status.error.clear();
+    }
+    *screen.kind.lock().map_err(|_| "Estado ocupado")? = "image".into();
+    let prefs: Preferences = app
+        .state::<Store>()
+        .get("screen_preferences")
+        .unwrap_or_default();
+    let generation = screen.frozen_generation.load(Ordering::SeqCst);
+    let secondary = screen.secondary;
+    let scope_str: &'static str = if secondary { "image-session" } else { "screen" };
+    let auto_copy = prefs.image_auto_copy;
+    let drag_app = app.clone();
+    let on_drag_start = Box::new(move |monitor_index: usize| {
+        if !auto_copy {
+            let label = format!(
+                "{}select-{monitor_index}",
+                if secondary { "image-" } else { "screen-" }
+            );
+            crate::screen_editor::warm(&drag_app, &label);
+            let preview_app = drag_app.clone();
+            std::thread::spawn(move || {
+                let screen = session::screen(&preview_app, scope_str);
+                if screen.frozen_generation.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                let frame = screen
+                    .snapshots
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.get(&label).cloned());
+                if let Some(frame) = frame {
+                    let _ = frame.preview();
+                }
+            });
+        }
+    });
+    let select_app = app.clone();
+    let select_meta = monitor_meta.clone();
+    let on_select = Box::new(move |monitor_index: usize, physical: Region| {
+        finish_native_image_selection(
+            select_app,
+            secondary,
+            generation,
+            monitor_index,
+            select_meta,
+            physical,
+            auto_copy,
+        );
+    });
+    let cancel_app = app.clone();
+    let on_cancel = Box::new(move || {
+        let screen = session::screen(&cancel_app, scope_str);
+        let Ok(_gate) = screen.gate.lock() else { return; };
+        if screen.frozen_generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        let _ = cancel_selection_locked(&cancel_app, &screen);
+    });
+    let resize_app = app.clone();
+    let resize_meta = monitor_meta.clone();
+    let on_resize: std::sync::Arc<dyn Fn(usize, Region) + Send + Sync> =
+        std::sync::Arc::new(move |monitor_index: usize, physical: Region| {
+            finish_native_image_resize(
+                &resize_app,
+                secondary,
+                generation,
+                monitor_index,
+                &resize_meta,
+                physical,
+            );
+        });
+    let resize_state_app = app.clone();
+    let on_resize_state: std::sync::Arc<dyn Fn(bool) + Send + Sync> =
+        std::sync::Arc::new(move |active: bool| {
+            let screen = session::screen(&resize_state_app, scope_str);
+            if screen.frozen_generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let source_label = if secondary { "image-session" } else { "screen" };
+            crate::screen_editor::native_resize_state(&resize_state_app, source_label, active);
+        });
+    let callbacks = native_select::Callbacks {
+        on_drag_start,
+        on_select,
+        on_cancel,
+        on_resize,
+        on_resize_state,
+    };
+    if let Err(err) = native_select::start(
+        secondary,
+        native_monitors,
+        &prefs.frame_color,
+        auto_copy,
+        callbacks,
+    ) {
+        hide_selectors(app, screen);
+        screen.state.lock().map_err(|_| "Estado ocupado")?.phase = "idle".into();
+        return Err(err);
+    }
+    if let Some(started) = screen
+        .selection_started
+        .lock()
+        .map_err(|_| "Captura ocupada")?
+        .take()
+    {
+        let stages = screen
+            .selection_stages
+            .lock()
+            .map(|mut s| std::mem::take(&mut *s).join(", "))
+            .unwrap_or_default();
+        let _ = app.state::<Store>().event(&format!(
+            "Selector de captura listo en {} ms (nativo; {stages})",
+            started.elapsed().as_millis()
+        ));
+    }
+    Ok(())
+}
+#[cfg(windows)]
+fn finish_native_image_selection(
+    app: tauri::AppHandle,
+    secondary: bool,
+    generation: u64,
+    monitor_index: usize,
+    monitor_meta: Vec<(Region, f64)>,
+    physical: Region,
+    auto_copy: bool,
+) {
+    let scope = if secondary { "image-session" } else { "screen" };
+    let screen = session::screen(&app, scope);
+    let Ok(_gate) = screen.gate.lock() else { return; };
+    if screen.frozen_generation.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    let selecting = screen
+        .state
+        .lock()
+        .map(|s| s.phase == "selecting")
+        .unwrap_or(false);
+    if !selecting {
+        return;
+    }
+    let source_label = format!(
+        "{}select-{monitor_index}",
+        if secondary { "image-" } else { "screen-" }
+    );
+    let Some(&(monitor, raw_scale)) = monitor_meta.get(monitor_index) else {
+        hide_selectors(&app, &screen);
+        if let Ok(mut s) = screen.state.lock() {
+            s.phase = "error".into();
+        }
+        report_image_error(&app, "Monitor de captura no disponible".into());
+        return;
+    };
+    let scale = if raw_scale.is_finite() && raw_scale > 0. {
+        raw_scale
+    } else {
+        1.0
+    };
+    let rect = Rect {
+        x: (physical.x - monitor.x) as f64 / scale,
+        y: (physical.y - monitor.y) as f64 / scale,
+        width: physical.width as f64 / scale,
+        height: physical.height as f64 / scale,
+    };
+    let editor_started = Instant::now();
+    let rgba = {
+        let Ok(snapshots) = screen.snapshots.lock() else {
+            hide_selectors(&app, &screen);
+            if let Ok(mut s) = screen.state.lock() {
+                s.phase = "error".into();
+            }
+            report_image_error(&app, "Captura ocupada".into());
+            return;
+        };
+        let Some(frame) = snapshots.get(&source_label) else {
+            hide_selectors(&app, &screen);
+            if let Ok(mut s) = screen.state.lock() {
+                s.phase = "error".into();
+            }
+            report_image_error(&app, "La imagen de seleccion ya no esta disponible".into());
+            return;
+        };
+        match frame.crop_rgba(physical) {
+            Ok(rgba) => rgba,
+            Err(error) => {
+                hide_selectors(&app, &screen);
+                if let Ok(mut s) = screen.state.lock() {
+                    s.phase = "error".into();
+                }
+                report_image_error(&app, error);
+                return;
+            }
+        }
+    };
+    let _ = app.state::<Store>().event(&format!(
+        "Captura imagen: recorte preparado en {} ms",
+        editor_started.elapsed().as_millis()
+    ));
+    if let Ok(mut s) = screen.state.lock() {
+        s.phase = "editing".into();
+    }
+    if auto_copy {
+        match crate::screen_editor::copy_immediately_native_rgba(
+            &app,
+            &source_label,
+            monitor,
+            scale,
+            rect,
+            physical,
+            rgba,
+        ) {
+            Ok(true) => {
+                hide_selectors(&app, &screen);
+                if let Ok(mut s) = screen.state.lock() {
+                    *s = Status {
+                        phase: "idle".into(),
+                        copied: true,
+                        ..Default::default()
+                    };
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                hide_selectors(&app, &screen);
+                if let Ok(mut s) = screen.state.lock() {
+                    s.phase = "error".into();
+                }
+                report_image_error(&app, error);
+            }
+        }
+        return;
+    }
+    if let Err(error) = crate::screen_editor::open_native_rgba(
+        &app,
+        &source_label,
+        monitor,
+        scale,
+        rect,
+        physical,
+        rgba,
+    ) {
+        hide_selectors(&app, &screen);
+        if let Ok(mut s) = screen.state.lock() {
+            s.phase = "error".into();
+        }
+        report_image_error(&app, error);
+    }
+}
+#[cfg(windows)]
+fn finish_native_image_resize(
+    app: &tauri::AppHandle,
+    secondary: bool,
+    generation: u64,
+    monitor_index: usize,
+    monitor_meta: &[(Region, f64)],
+    physical: Region,
+) {
+    let scope = if secondary { "image-session" } else { "screen" };
+    let screen = session::screen(app, scope);
+    let Ok(_gate) = screen.gate.lock() else { return; };
+    if screen.frozen_generation.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    let editing = screen
+        .state
+        .lock()
+        .map(|s| s.phase == "editing")
+        .unwrap_or(false);
+    let source_label = format!(
+        "{}select-{monitor_index}",
+        if secondary { "image-" } else { "screen-" }
+    );
+    if !editing {
+        crate::screen_editor::native_resize_state(app, &source_label, false);
+        return;
+    }
+    let Some(&(monitor, raw_scale)) = monitor_meta.get(monitor_index) else {
+        crate::screen_editor::native_resize_state(app, &source_label, false);
+        return;
+    };
+    let scale = if raw_scale.is_finite() && raw_scale > 0. {
+        raw_scale
+    } else {
+        1.0
+    };
+    let rect = Rect {
+        x: (physical.x - monitor.x) as f64 / scale,
+        y: (physical.y - monitor.y) as f64 / scale,
+        width: physical.width as f64 / scale,
+        height: physical.height as f64 / scale,
+    };
+    let rgba = {
+        let Ok(snapshots) = screen.snapshots.lock() else {
+            crate::screen_editor::native_resize_state(app, &source_label, false);
+            return;
+        };
+        let Some(frame) = snapshots.get(&source_label) else {
+            crate::screen_editor::native_resize_state(app, &source_label, false);
+            return;
+        };
+        match frame.crop_rgba(physical) {
+            Ok(rgba) => rgba,
+            Err(_) => {
+                crate::screen_editor::native_resize_state(app, &source_label, false);
+                return;
+            }
+        }
+    };
+    if let Err(error) = crate::screen_editor::resize_native_rgba(
+        app,
+        &source_label,
+        rect,
+        physical,
+        rgba,
+    ) {
+        crate::screen_editor::native_resize_state(app, &source_label, false);
+        let _ = app.state::<Store>().event(&format!("Reencuadre de captura: {error}"));
+    }
+}
 fn watch_selection_start(app: &tauri::AppHandle, screen: &Screen) {
     let app = app.clone();
     let secondary = screen.secondary;
@@ -695,15 +1117,9 @@ fn selection_stage(screen: &Screen, name: &str) {
         stages.push(format!("{name} {}", started.elapsed().as_millis()));
     }
 }
-/// Prepare hidden selectors once, outside the first shortcut's critical path.
-pub fn warm_selectors(app: &tauri::AppHandle) -> Result<(), String> {
-    // Do not pre-create full-monitor capture WebView2 windows at startup (~240 MB idle RAM).
-    // Probe only the hardware video encoder so the first recording still starts without waiting.
-    if let Ok(binary) = ffmpeg(app) {
-        std::thread::spawn(move || {
-            let _ = crate::replay::hardware_encoder(&binary);
-        });
-    }
+/// Kept for compatibility; selection and FFmpeg probes run lazily on first use so startup spawns zero background processes or capture WebViews.
+#[allow(dead_code)]
+pub fn warm_selectors(_app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 #[tauri::command]
@@ -831,7 +1247,14 @@ pub fn screen_frame_drag(app: tauri::AppHandle, window: tauri::WebviewWindow, ac
     // screen edges). Pointer capture still delivers moves outside the ring, and
     // screen_frame_preview moves the ring with the frame.
     if let Ok(mut last)=DRAG_RING.lock() {*last=None;}
-    if !active {set_frame_region(&window,Some(ctx.rect))?;frozen_dim(&window,Some(ctx.rect),false);ink_crop(&app,&window,&ctx,None);}
+    if !active {
+        set_frame_region(&window,Some(ctx.rect))?;
+        frozen_dim(&window,Some(ctx.rect),false);
+        if let Some(committed) = crate::screen_editor::region_for(&app, window.label()) {
+            update_native_backdrop(session::secondary(window.label()), committed);
+        }
+        ink_crop(&app,&window,&ctx,None);
+    }
     crate::screen_editor::raise_controls(&app);
     Ok(())
 }
@@ -853,9 +1276,10 @@ fn ring_still_covers(window:&str,rect:Rect)->bool {
 pub fn screen_frame_preview(app:tauri::AppHandle,window:tauri::WebviewWindow,id:String,rect:Rect)->Result<(),String> {
     let ctx=crate::screen_editor::context_for(&app,window.label()).ok_or("Captura no disponible")?;
     if ctx.id!=id||ctx.source_label!=window.label(){return Err("La captura ya termino".into());}
-    region(rect,ctx.scale,window.inner_position().map_err(|e|e.to_string())?,window.inner_size().map_err(|e|e.to_string())?)?;
+    let preview_region = region(rect,ctx.scale,window.inner_position().map_err(|e|e.to_string())?,window.inner_size().map_err(|e|e.to_string())?)?;
     if !ring_still_covers(window.label(),rect) {drag_frame_region(&window,Some(rect))?;}
     frozen_dim(&window,Some(rect),true);
+    update_native_backdrop(session::secondary(window.label()), preview_region);
     ink_crop(&app,&window,&ctx,Some(rect));
     // The docks stay put while dragging and move on release (drag_controls):
     // moving a separate window every frame lags behind and covers the bottom edge.
@@ -1750,6 +2174,45 @@ fn cleanup_cancelled_session(dir:&Path,parts:&[PathBuf])->Result<(),String> {
     // Never recursively delete the session root: unexpected files are preserved.
     fs::remove_dir(resolved).map_err(|e|e.to_string())
 }
+/// Caps Retina captures above 4096 px (VideoToolbox H.264 hardware limit) while
+/// preserving aspect ratio and ensuring even dimensions for NV12 / H.264.
+#[cfg(any(target_os = "macos", test))]
+fn macos_video_size(width: u32, height: u32) -> (u32, u32) {
+    let max_side = width.max(height);
+    if max_side > 4096 {
+        let scale = 4096.0 / max_side as f64;
+        (
+            ((width as f64 * scale).round() as u32 / 2 * 2).max(2),
+            ((height as f64 * scale).round() as u32 / 2 * 2).max(2),
+        )
+    } else {
+        (
+            ((width + 1) / 2 * 2).min(4096).max(2),
+            ((height + 1) / 2 * 2).min(4096).max(2),
+        )
+    }
+}
+/// Builds the minimal Windows video filter graph, skipping no-op scale/pad passes
+/// whenever captured dimensions already match the even output size.
+#[cfg(any(windows, test))]
+fn windows_video_filter(region_size: (u32, u32), output_size: (u32, u32), dda: bool) -> Option<String> {
+    let mut filters = Vec::new();
+    if dda {
+        filters.push("hwdownload,format=bgra".to_string());
+    }
+    if region_size != output_size {
+        let padded = ((region_size.0 + 1) / 2 * 2, (region_size.1 + 1) / 2 * 2);
+        if padded == output_size {
+            filters.push("pad=ceil(iw/2)*2:ceil(ih/2)*2".to_string());
+        } else {
+            filters.push(format!(
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale={}:{}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1",
+                output_size.0, output_size.1, output_size.0, output_size.1
+            ));
+        }
+    }
+    if filters.is_empty() { None } else { Some(filters.join(",")) }
+}
 fn capture(
     mut region: Region,
     prefs: Preferences,
@@ -1761,7 +2224,10 @@ fn capture(
     transcribe_microphone: bool,
 ) {
     let result = (|| -> Result<Option<(PathBuf, Vec<(PathBuf, u32, u16)>)>, String> {
-        let output_size=((region.width+1)/2*2,(region.height+1)/2*2);
+        #[cfg(target_os = "macos")]
+        let output_size = macos_video_size(region.width, region.height);
+        #[cfg(not(target_os = "macos"))]
+        let output_size = ((region.width + 1) / 2 * 2, (region.height + 1) / 2 * 2);
         let mut segments = Vec::new();
         let mut parts = Vec::new();
         let mut mics = Vec::new();
@@ -2025,61 +2491,143 @@ fn record(
     // stop at 4096 px and NVENC rejects frames under ~145 px (the probe uses 256), so
     // captures outside 256..=4096 keep the software encoder.
     #[cfg(windows)]
+    let dda = crate::replay::dda_region_output(region.x, region.y, region.width, region.height);
+    #[cfg(windows)]
     let hardware = {
         let fits=|side:u32|(256..=4096).contains(&side);
         if fits(output_size.0)&&fits(output_size.1) {crate::replay::hardware_encoder(&binary).ok()} else {None}
     };
     #[cfg(target_os = "macos")]
     let hardware: Option<String> = None;
-    let capture_command = |encoder: Option<&str>| -> Result<Command, String> {
+    #[cfg(target_os = "macos")]
+    let capture_size = macos_video_size(region.width, region.height);
+    let capture_command = |encoder: Option<&str>, use_dda: bool| -> Result<Command, String> {
     let log = File::create(dir.join("capture.log")).map_err(|e| e.to_string())?;
     let mut capture_command = command(&binary);
     #[cfg(windows)]
     {
-    // Recording competes with whatever else keeps the machine busy; frames lost
-    // to a starved encoder cannot be recovered afterwards.
-    capture_command.creation_flags(0x08000000 | 0x00008000);
-    capture_command.args([
+        // Only boost priority when GPU-encoding; software libx264 on high-res captures
+        // must not starve desktop input or audio threads.
+        if encoder.is_some() {
+            capture_command.creation_flags(0x08000000 | 0x00008000);
+        }
+        let active_dda = if use_dda { dda } else { None };
+        capture_command.args(["-hide_banner", "-loglevel", "error", "-y"]);
+        if let Some((idx, ox, oy)) = active_dda {
+            capture_command.args([
+                "-f",
+                "lavfi",
+                "-i",
+                &format!(
+                    "ddagrab=output_idx={idx}:framerate=30:draw_mouse=1:offset_x={ox}:offset_y={oy}:video_size={}x{}",
+                    region.width, region.height
+                ),
+                "-an",
+            ]);
+        } else {
+            capture_command.args([
+                "-f",
+                "gdigrab",
+                "-framerate",
+                "30",
+                "-probesize",
+                "32",
+                "-analyzeduration",
+                "0",
+                "-draw_mouse",
+                "1",
+                "-offset_x",
+                &region.x.to_string(),
+                "-offset_y",
+                &region.y.to_string(),
+                "-video_size",
+                &format!("{}x{}", region.width, region.height),
+                "-i",
+                "desktop",
+                "-an",
+            ]);
+        }
+        if let Some(vf) = windows_video_filter((region.width, region.height), output_size, active_dda.is_some()) {
+            capture_command.args(["-vf", &vf]);
+        }
+        match encoder {
+            Some(name) => {
+                capture_command.args(crate::replay::encoder_args(name));
+                capture_command.args(["-pix_fmt", "nv12", "-flush_packets", "1"]);
+            }
+            None => {
+                let preset = if (output_size.0 as u64 * output_size.1 as u64) > 2_000_000 {
+                    "ultrafast"
+                } else {
+                    "veryfast"
+                };
+                capture_command.args([
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    preset,
+                    "-tune",
+                    "zerolatency",
+                    "-crf",
+                    "18",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-flush_packets",
+                    "1",
+                ]);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (encoder, use_dda);
+        capture_command.args([
             "-hide_banner",
             "-loglevel",
             "error",
             "-y",
-            "-f",
-            "gdigrab",
-            "-framerate",
-            "30",
-            "-probesize",
-            "32",
-            "-analyzeduration",
-            "0",
-            "-draw_mouse",
+            "-use_wallclock_as_timestamps",
             "1",
-            "-offset_x",
-            &region.x.to_string(),
-            "-offset_y",
-            &region.y.to_string(),
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "nv12",
             "-video_size",
-            &format!("{}x{}", region.width, region.height),
+            &format!("{}x{}", capture_size.0, capture_size.1),
             "-i",
-            "desktop",
+            "pipe:0",
             "-an",
-            "-vf",
-            &format!("pad=ceil(iw/2)*2:ceil(ih/2)*2,scale={}:{}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1",output_size.0,output_size.1,output_size.0,output_size.1),
         ]);
-        match encoder {
-            Some(name) => capture_command.args(crate::replay::encoder_args(name)),
-            None => capture_command.args(["-c:v","libx264","-preset","veryfast","-tune","zerolatency","-crf","18"]),
-        };
-        capture_command.args(["-pix_fmt","yuv420p","-flush_packets","1"]);
+        if capture_size != output_size {
+            capture_command.args([
+                "-vf",
+                &format!(
+                    "scale={}:{}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1",
+                    output_size.0, output_size.1, output_size.0, output_size.1
+                ),
+            ]);
+        }
+        capture_command.args([
+            "-c:v",
+            "h264_videotoolbox",
+            "-realtime",
+            "1",
+            "-allow_sw",
+            "1",
+            "-b:v",
+            "12M",
+            "-pix_fmt",
+            "nv12",
+            "-bf",
+            "0",
+            "-fps_mode",
+            "cfr",
+            "-r",
+            "30",
+            "-flush_packets",
+            "1",
+        ]);
     }
-    #[cfg(target_os = "macos")]
-    let _ = encoder;
-    #[cfg(target_os = "macos")]
-    capture_command.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo",
-        "-pixel_format", "bgra", "-video_size", &format!("{}x{}", region.width, region.height),
-        "-framerate", "30", "-i", "pipe:0", "-an", "-vf",
-        &format!("pad=ceil(iw/2)*2:ceil(ih/2)*2,scale={}:{}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1", output_size.0, output_size.1, output_size.0, output_size.1),
-        "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "12M", "-pix_fmt", "yuv420p", "-bf", "0", "-flush_packets", "1"]);
     capture_command.arg(&video)
         .stdin(Stdio::piped())
         .stderr(Stdio::from(log));
@@ -2098,15 +2646,29 @@ fn record(
         let name = track.path.file_stem().and_then(|name| name.to_str()).unwrap_or("audio");
         crate::capture_finalize::remember_format(dir, name, track.rate, track.channels)?;
     }
-    let mut encoder = crate::encoder_job::Encoder::spawn(&mut capture_command(hardware.as_deref())?)?;
+    #[cfg(windows)]
+    let initial_dda = dda.is_some();
+    #[cfg(not(windows))]
+    let initial_dda = false;
+    let mut encoder = crate::encoder_job::Encoder::spawn(&mut capture_command(hardware.as_deref(), initial_dda)?)?;
     #[cfg(target_os = "macos")]
-    let mut native_video = crate::screen_capture::macos::Video::start(region, (region.width, region.height),
+    let mut native_video = crate::screen_capture::macos::Video::start(region, capture_size,
         encoder.child.stdin.take().ok_or("No se pudo abrir el codificador")?)?;
-    // The card can refuse a session it accepted when Whispera started (consumer cards
-    // cap concurrent sessions) or stall under load. Starting on it and falling back
-    // once costs nothing when it works; a trial encode before every start cost a
-    // second FFmpeg launch each time.
-    let mut software_fallback = hardware.is_some();
+    // On Windows try ddagrab + hardware first, falling back to gdigrab + hardware
+    // and finally gdigrab + libx264 if DDA or GPU sessions are unavailable.
+    let mut fallbacks: std::collections::VecDeque<(Option<String>, bool)> = std::collections::VecDeque::new();
+    #[cfg(windows)]
+    {
+        if dda.is_some() {
+            if let Some(hw) = &hardware {
+                fallbacks.push_back((Some(hw.clone()), false));
+            }
+            fallbacks.push_back((None, false));
+        } else if hardware.is_some() {
+            fallbacks.push_back((None, false));
+        }
+    }
+    let mut fallback_attempt = 0u32;
     let mut launched = Instant::now();
     // Wait for FFmpeg to actually create output, rather than reporting a successful spawn.
     let mut queued_control = None;
@@ -2123,14 +2685,22 @@ fn record(
                 return Ok(false);
             }
             let exited = encoder.child.try_wait().map_err(|e| e.to_string())?.is_some();
-            if software_fallback && (exited || launched.elapsed() > Duration::from_secs(3)) {
-                software_fallback = false;
-                let _ = encoder.child.kill();
-                let _ = encoder.child.wait();
-                let _ = fs::rename(dir.join("capture.log"), dir.join("capture-hardware.log"));
-                encoder = crate::encoder_job::Encoder::spawn(&mut capture_command(None)?)?;
-                launched = Instant::now();
-                continue;
+            if !fallbacks.is_empty() && (exited || launched.elapsed() > Duration::from_secs(3)) {
+                if let Some((next_encoder, next_dda)) = fallbacks.pop_front() {
+                    fallback_attempt += 1;
+                    let _ = encoder.child.kill();
+                    let _ = encoder.child.wait();
+                    let _ = fs::rename(
+                        dir.join("capture.log"),
+                        dir.join(format!("capture-fallback-{fallback_attempt}.log")),
+                    );
+                    encoder = crate::encoder_job::Encoder::spawn(&mut capture_command(
+                        next_encoder.as_deref(),
+                        next_dda,
+                    )?)?;
+                    launched = Instant::now();
+                    continue;
+                }
             }
             if exited {
                 return Err("No se pudo capturar la pantalla".into());
@@ -2595,6 +3165,28 @@ mod tests {
                 height: 120,
             ..Default::default() }
         );
+    }
+    #[test]
+    fn macos_video_size_caps_retina_above_4096_and_enforces_even_dimensions() {
+        assert_eq!(macos_video_size(5120, 2880), (4096, 2304));
+        assert_eq!(macos_video_size(6016, 3384), (4096, 2304));
+        assert_eq!(macos_video_size(3024, 1964), (3024, 1964));
+        assert_eq!(macos_video_size(129, 131), (130, 132));
+        assert_eq!(macos_video_size(4096, 2160), (4096, 2160));
+    }
+    #[test]
+    fn windows_video_filter_skips_noop_scale_and_keeps_dda_hwdownload() {
+        assert_eq!(windows_video_filter((1920, 1080), (1920, 1080), false), None);
+        assert_eq!(
+            windows_video_filter((1920, 1080), (1920, 1080), true).as_deref(),
+            Some("hwdownload,format=bgra")
+        );
+        assert_eq!(
+            windows_video_filter((129, 131), (130, 132), false).as_deref(),
+            Some("pad=ceil(iw/2)*2:ceil(ih/2)*2")
+        );
+        let reframed = windows_video_filter((160, 90), (130, 132), true).unwrap();
+        assert!(reframed.starts_with("hwdownload,format=bgra,pad=") && reframed.contains("scale=130:132"));
     }
     #[test]
     fn rejects_invalid_or_out_of_bounds_selection() {

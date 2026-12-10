@@ -27,7 +27,8 @@ fn encode_in_memory(bytes:&[u8])->Option<Vec<u8>> {
     let spec=reader.spec();
     // Do not quantize floating-point or higher-depth sources into 16-bit audio.
     if spec.sample_format!=hound::SampleFormat::Int || spec.bits_per_sample!=16 {return None;}
-    let samples:Vec<i32>=reader.samples::<i16>().map(|s|s.map(i32::from)).collect::<Result<_,_>>().ok()?;
+    let mut samples=Vec::with_capacity(reader.len() as usize);
+    for sample in reader.samples::<i16>() {samples.push(i32::from(sample.ok()?));}
     if samples.is_empty() {return None;}
     let config=FlacConfig::default().into_verified().ok()?;
     let source=MemSource::from_samples(&samples, usize::from(spec.channels), 16, spec.sample_rate as usize);

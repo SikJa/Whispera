@@ -241,7 +241,7 @@ export default function RubberSegment<T extends string = string>({
       committed.current = index
       jumpTo(index)
     }
-  })
+  }, [index, jumpTo])
 
   useEffect(
     () => () => {

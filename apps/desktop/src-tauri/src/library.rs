@@ -1,9 +1,13 @@
 use crate::{paste, storage::Store};
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        Condvar, Mutex, OnceLock,
+    },
     time::Duration,
 };
 use tauri::{Emitter, Manager};
@@ -14,6 +18,72 @@ use tauri_plugin_global_shortcut::GlobalShortcutExt;
 pub(crate) mod clipboard;
 static GATE: Mutex<()> = Mutex::new(());
 static INCOMING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static REVISION: AtomicU64 = AtomicU64::new(1);
+static HOVER_ENABLED: AtomicBool = AtomicBool::new(false);
+// 0 = left, 1 = right, 2 = top
+static STICK_POSITION: AtomicU8 = AtomicU8::new(0);
+static HOVER_WAKE_LOCK: Mutex<()> = Mutex::new(());
+static HOVER_WAKE: Condvar = Condvar::new();
+static LIBRARY_IMAGES_DIR: OnceLock<PathBuf> = OnceLock::new();
+static ALLOWED_EXTERNAL: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn bump_revision() -> u64 {
+    REVISION.fetch_add(1, Ordering::SeqCst) + 1
+}
+fn current_revision() -> u64 {
+    REVISION.load(Ordering::SeqCst)
+}
+fn stick_to_u8(value: Option<&str>) -> u8 {
+    match value {
+        Some("right") => 1,
+        Some("top") => 2,
+        _ => 0,
+    }
+}
+fn u8_to_stick(value: u8) -> &'static str {
+    match value {
+        1 => "right",
+        2 => "top",
+        _ => "left",
+    }
+}
+fn sync_cached_settings(config: &Value) {
+    HOVER_ENABLED.store(config["hoverActivation"].as_bool().unwrap_or(false), Ordering::SeqCst);
+    STICK_POSITION.store(stick_to_u8(config["stickPosition"].as_str()), Ordering::SeqCst);
+    if let Ok(_guard) = HOVER_WAKE_LOCK.lock() {
+        HOVER_WAKE.notify_all();
+    }
+}
+fn migrate_hover_default(store: &Store) {
+    let migrated: bool = store.get("library_hover_default_off_v1").unwrap_or(false);
+    if !migrated {
+        if let Ok(mut config) = settings(store) {
+            if !config.is_object() {
+                config = json!({});
+            }
+            config["hoverActivation"] = json!(false);
+            let _ = store.put("library_settings", &config);
+            bump_revision();
+        }
+        let _ = store.put("library_hover_default_off_v1", &true);
+    }
+}
+fn allow_external_paths(app: &tauri::AppHandle, items: &[Value]) {
+    let images_dir = LIBRARY_IMAGES_DIR.get();
+    let lock = ALLOWED_EXTERNAL.get_or_init(|| Mutex::new(HashSet::new()));
+    let Ok(mut allowed) = lock.lock() else { return; };
+    let scope = app.asset_protocol_scope();
+    for item in items {
+        for path in paths(&item["data"]) {
+            if images_dir.is_some_and(|dir| path.starts_with(dir)) || allowed.contains(&path) {
+                continue;
+            }
+            if path.is_file() && scope.allow_file(&path).is_ok() {
+                allowed.insert(path);
+            }
+        }
+    }
+}
 pub fn enqueue(path: &Path) {
     if let Ok(mut queue) = INCOMING.lock() {
         if !queue.contains(&path.to_path_buf()) {
@@ -38,7 +108,28 @@ pub struct Library {
     opening: Mutex<Option<std::time::Instant>>,
     target: Mutex<Option<paste::Target>>,
     sequence: Mutex<Option<u64>>,
-    open_requested: std::sync::atomic::AtomicBool,
+    open_gen: AtomicU64,
+    next_open_gen: AtomicU64,
+    hide_gen: AtomicU64,
+    #[cfg(windows)]
+    pointer_was_down: AtomicBool,
+}
+impl Library {
+    fn begin_open(&self) -> u64 {
+        self.hide_gen.fetch_add(1, Ordering::SeqCst);
+        let gen = self.next_open_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.open_gen.store(gen, Ordering::SeqCst);
+        #[cfg(windows)]
+        self.pointer_was_down.store(any_mouse_button_down(), Ordering::SeqCst);
+        gen
+    }
+    fn is_open_requested(&self) -> bool {
+        self.open_gen.load(Ordering::SeqCst) != 0
+    }
+    fn clear_open(&self) -> u64 {
+        self.open_gen.store(0, Ordering::SeqCst);
+        self.hide_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
 }
 fn clipboard_sequence() -> Option<u64> {
     #[cfg(windows)]
@@ -114,10 +205,16 @@ fn update_settings(app: &tauri::AppHandle, patch: &Value) -> Result<Value, Strin
             if let Ok(old) = crate::shortcuts::parse(&old) {
                 let _ = app.global_shortcut().unregister(old);
             }
+            sync_cached_settings(&config);
+            bump_revision();
+            let _ = app.emit("library-changed", ());
             return Ok(config);
         }
     }
     store.put("library_settings", &config)?;
+    sync_cached_settings(&config);
+    bump_revision();
+    let _ = app.emit("library-changed", ());
     Ok(config)
 }
 fn validate_preferences(patch: &Value) -> Result<(), String> {
@@ -127,7 +224,7 @@ fn validate_preferences(patch: &Value) -> Result<(), String> {
             return Err("Color de fondo invalido".into());
         }
     }
-    for name in ["captureGlobal","incognito","clearUnpinnedOnRestart","transcribeVideo","videoTranscriptAttachment"] {
+    for name in ["captureGlobal","incognito","clearUnpinnedOnRestart","transcribeVideo","videoTranscriptAttachment","hoverActivation"] {
         if object.get(name).is_some_and(|v|!v.is_boolean()) { return Err(format!("Opcion invalida: {name}")); }
     }
     for (name,min,max) in [("historyLimit",10,1000),("autoDeleteHours",0,8760)] {
@@ -140,7 +237,11 @@ fn save(store: &Store, items: Vec<Value>) -> Result<Vec<Value>, String> {
 }
 fn retain_and_save(store: &Store, previous: Vec<Value>, mut items: Vec<Value>, config: &Value) -> Result<Vec<Value>, String> {
     retain_items(&mut items, config);
-    if previous != items { store.put("library_items", &items)?; }
+    if previous != items {
+        store.put("library_items", &items)?;
+        bump_revision();
+        crate::library_media::sync_authorized(&items);
+    }
     Ok(items)
 }
 /// Expiry window in hours (0 keeps everything) and the library entries still alive,
@@ -195,8 +296,24 @@ fn add(store: &Store, data: Value) -> Result<(), String> {
     save(store, items)?;
     Ok(())
 }
+fn is_image_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "ico" | "tif" | "tiff"
+    )
+}
 fn files_data(paths: &[String]) -> Value {
-    let entries: Vec<Value> = paths.iter().map(|p| { let path=Path::new(p); json!({"name":path.file_name().unwrap_or_default().to_string_lossy(),"ext":path.extension().unwrap_or_default().to_string_lossy(),"size":fs::metadata(path).map(|m|m.len()).unwrap_or(0),"isImage":false}) }).collect();
+    let entries: Vec<Value> = paths.iter().map(|p| {
+        let path = Path::new(p);
+        let ext = path.extension().unwrap_or_default().to_string_lossy().into_owned();
+        let is_image = is_image_ext(&ext);
+        json!({
+            "name": path.file_name().unwrap_or_default().to_string_lossy(),
+            "ext": ext,
+            "size": fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+            "isImage": is_image
+        })
+    }).collect();
     json!({"kind":"files","paths":paths,"entries":entries})
 }
 pub(crate) fn processing_video(store: &Store, directory: &Path, seconds: f64) -> Result<(), String> {
@@ -286,9 +403,9 @@ fn image_data(app: &tauri::AppHandle, image: tauri::image::Image<'_>) -> Result<
     let rgba = image.rgba();
     let fingerprint = image_hash(rgba, image.width(), image.height());
     let path = dir.join(format!("{fingerprint}.png"));
-    let bitmap = image::RgbaImage::from_raw(image.width(), image.height(), rgba.to_vec())
-        .ok_or("Imagen no valida")?;
     if !path.exists() {
+        let bitmap = image::RgbaImage::from_raw(image.width(), image.height(), rgba.to_vec())
+            .ok_or("Imagen no valida")?;
         bitmap.save(&path).map_err(|e| e.to_string())?;
     }
     Ok(
@@ -310,6 +427,7 @@ fn collect(app: &tauri::AppHandle) -> Result<(), String> {
         *state.sequence.lock().map_err(|_| "Biblioteca ocupada")? = sequence;
         return Ok(());
     }
+    let mut changed = false;
     let paths: Result<Vec<String>, _> =
         clipboard_win::get_clipboard(clipboard_win::formats::FileList);
     if let Ok(paths) = paths {
@@ -320,14 +438,17 @@ fn collect(app: &tauri::AppHandle) -> Result<(), String> {
             .collect();
         if !paths.is_empty() {
             add(&store, files_data(&paths))?;
+            changed = true;
         }
     } else if let Ok(image) = app.clipboard().read_image() {
         add(&store, image_data(app, image)?)?;
+        changed = true;
     } else if let Ok(text) = app.clipboard().read_text() {
         let secret = text.trim().starts_with("gsk_") || text.trim().starts_with("sk-proj-");
         if !secret && !text.is_empty() && text.len() <= 262144 {
             let is_url = text.starts_with("https://") || text.starts_with("http://");
             add(&store, json!({"kind":"text","text":text,"isUrl":is_url}))?;
+            changed = true;
         }
     } else {
         // Cut/Copy owners can still hold OpenClipboard during the notification.
@@ -335,6 +456,9 @@ fn collect(app: &tauri::AppHandle) -> Result<(), String> {
         return Err("El portapapeles todavia esta ocupado".into());
     }
     *state.sequence.lock().map_err(|_| "Biblioteca ocupada")? = sequence;
+    if changed {
+        let _ = app.emit("library-changed", ());
+    }
     Ok(())
 }
 #[cfg(target_os = "macos")]
@@ -349,24 +473,28 @@ fn collect(app: &tauri::AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let store = app.state::<Store>();
+    let mut changed = false;
     if !settings(&store)?["incognito"].as_bool().unwrap_or(false) {
         match snapshot.content {
             clipboard::Content::Files(paths) => {
                 let paths: Vec<_> = paths.into_iter().filter(|p| Path::new(p).is_file()).take(10).collect();
-                if !paths.is_empty() { add(&store, files_data(&paths))?; }
+                if !paths.is_empty() { add(&store, files_data(&paths))?; changed = true; }
             }
             clipboard::Content::Image(bytes) => {
                 let image = tauri::image::Image::from_bytes(&bytes).map_err(|e| e.to_string())?;
                 add(&store, image_data(app, image)?)?;
+                changed = true;
             }
             clipboard::Content::Text(text) => {
-                if let Some(data) = clipboard::history_text(&text) { add(&store, data)?; }
+                if let Some(data) = clipboard::history_text(&text) { add(&store, data)?; changed = true; }
             }
             clipboard::Content::Empty => {}
         }
     }
     let mut current = state.sequence.lock().map_err(|_| "Biblioteca ocupada")?;
     if *current == previous { *current = Some(snapshot.sequence); }
+    drop(current);
+    if changed { let _ = app.emit("library-changed", ()); }
     Ok(())
 }
 fn is_plain_file(metadata: &fs::Metadata) -> bool {
@@ -396,9 +524,22 @@ fn reveal_file(path: &Path) -> Result<(), String> {
 pub fn start(app: &tauri::AppHandle) {
     let store = app.state::<Store>();
     if settings(&store).unwrap_or(Value::Null).is_null() {
-        let _ = store.put("library_settings", &json!({"captureGlobal":true,"autoDeleteHours":48,"historyLimit":250,"incognito":false,"toggleHotkey":"Alt+C"}));
+        let _ = store.put("library_settings", &json!({"captureGlobal":true,"autoDeleteHours":48,"historyLimit":250,"incognito":false,"hoverActivation":false,"toggleHotkey":"Alt+C"}));
+    }
+    migrate_hover_default(&store);
+    if let Ok(config) = settings(&store) {
+        sync_cached_settings(&config);
+    }
+    if let Ok(root) = app.path().app_data_dir() {
+        let dir = root.join("library-images");
+        let _ = fs::create_dir_all(&dir);
+        let _ = app.asset_protocol_scope().allow_directory(&dir, false);
+        let _ = LIBRARY_IMAGES_DIR.set(dir);
     }
     let _ = recover_processing_videos(&store);
+    if let Ok(items) = rows(&store) {
+        crate::library_media::sync_authorized(&items);
+    }
     if settings(&store)
         .ok()
         .is_some_and(|c| c["clearUnpinnedOnRestart"] == true)
@@ -419,15 +560,19 @@ pub fn start(app: &tauri::AppHandle) {
         let mut maintenance=std::time::Instant::now()-Duration::from_secs(3600);
         loop {
             #[cfg(windows)]
-            if let Some(events)=&clipboard_events {
+            let event_woke = if let Some(events)=&clipboard_events {
                 // WM_CLIPBOARDUPDATE wakes us immediately on clipboard changes; a 5 s fallback
-                // still drains incoming files and runs hourly maintenance without hammering SQLite.
-                let _=events.recv_timeout(Duration::from_secs(5));
+                // drains queued files and runs hourly maintenance without reading SQLite while idle.
+                events.recv_timeout(Duration::from_secs(5)).is_ok()
             } else {
                 std::thread::sleep(Duration::from_millis(750));
-            }
+                true
+            };
             #[cfg(not(windows))]
-            std::thread::sleep(Duration::from_millis(750));
+            let event_woke = {
+                std::thread::sleep(Duration::from_millis(750));
+                true
+            };
             if maintenance.elapsed()>=Duration::from_secs(3600) {
                 maintenance=std::time::Instant::now();
                 if let Ok(_guard) = GATE.lock() {
@@ -452,11 +597,18 @@ pub fn start(app: &tauri::AppHandle) {
                     }
                 }
             }
-            let config = settings(&app.state::<Store>()).unwrap_or(Value::Null);
             let pending = INCOMING
                 .lock()
                 .map(|mut q| std::mem::take(&mut *q))
                 .unwrap_or_default();
+            let seq_changed = {
+                let seq = clipboard_sequence();
+                seq.is_none() || app.state::<Library>().sequence.lock().ok().is_none_or(|cur| *cur != seq)
+            };
+            if !event_woke && pending.is_empty() && !seq_changed {
+                continue;
+            }
+            let config = settings(&app.state::<Store>()).unwrap_or(Value::Null);
             if !pending.is_empty() && !config["incognito"].as_bool().unwrap_or(false) {
                 if let Ok(_guard) = GATE.lock() {
                     let store = app.state::<Store>();
@@ -468,7 +620,8 @@ pub fn start(app: &tauri::AppHandle) {
                 }
                 let _ = app.emit("library-changed", ());
             }
-            if config["captureGlobal"].as_bool().unwrap_or(false)
+            if seq_changed
+                && config["captureGlobal"].as_bool().unwrap_or(false)
                 && !config["incognito"].as_bool().unwrap_or(false)
             {
                 while let Some(left) = collection_held() {
@@ -507,25 +660,40 @@ pub async fn library_state(
     app: tauri::AppHandle,
     revision: Option<String>,
 ) -> Result<Value, String> {
+    let startup = crate::startup::cached_enabled()?;
+    let fast_rev = format!("r{}-{}", current_revision(), usize::from(startup));
+    if revision.as_deref() == Some(fast_rev.as_str()) {
+        return Ok(json!({"unchanged": true}));
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = GATE.lock().map_err(|_| "Biblioteca ocupada")?;
+        let rev_after = format!("r{}-{}", current_revision(), usize::from(startup));
+        if revision.as_deref() == Some(rev_after.as_str()) {
+            return Ok(json!({"unchanged": true}));
+        }
         let store = app.state::<Store>();
-        let startup=crate::startup::cached_enabled()?;
-        let mut result = state_snapshot(&store, revision.as_deref(), startup)?;
-        if result["unchanged"] == true { return Ok(result); }
-        for item in result["items"].as_array().into_iter().flatten() {
-            for path in paths(&item["data"]) {
-                if path.is_file() {
-                    let _ = app.asset_protocol_scope().allow_file(path);
-                }
-            }
+        let mut items = rows(&store)?;
+        let mut config = settings(&store)?;
+        let previous_len = items.len();
+        retain_items(&mut items, &config);
+        if items.len() != previous_len {
+            store.put("library_items", &items)?;
+            bump_revision();
+            crate::library_media::sync_authorized(&items);
         }
-        if !result["settings"].is_object() {
-            result["settings"] = json!({});
+        allow_external_paths(&app, &items);
+        if !config.is_object() {
+            config = json!({});
         }
-        result["settings"]["launchAtLogin"] =
-            json!(startup);
-        Ok(result)
+        config["launchAtLogin"] = json!(startup);
+        let final_rev = format!("r{}-{}", current_revision(), usize::from(startup));
+        Ok(json!({
+            "items": items,
+            "settings": config,
+            "version": env!("CARGO_PKG_VERSION"),
+            "isStoreBuild": false,
+            "revision": final_rev
+        }))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -636,6 +804,10 @@ pub async fn library_action(
     match action.as_str(){
       "pin"=>{let i=index.ok_or("Elemento inexistente")?;items[i]["pinned"]=json!(value.as_bool().unwrap_or(false));},
       "delete"=>{if let Some(i)=index{items.remove(i);}},
+      "delete-batch"=>{
+        let ids: HashSet<&str> = value.as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect();
+        if !ids.is_empty() { items.retain(|i| !i["id"].as_str().is_some_and(|id| ids.contains(id))); }
+      },
       "clear"=>items.retain(|i|i["pinned"].as_bool().unwrap_or(false)),
       "merge"=>{let source=index.ok_or("Elemento inexistente")?;let target=items.iter().position(|i|i["id"]==value).ok_or("Destino inexistente")?;if source==target{return Err("Selecciona otro elemento".into());}let a=items[source]["data"].clone();let b=items[target]["data"].clone();if a["kind"]=="files"&&b["kind"]=="files"{let mut ps=b["paths"].as_array().cloned().unwrap_or_default();ps.extend(a["paths"].as_array().cloned().unwrap_or_default());if ps.len()>10{return Err("Maximo 10 archivos".into());}let ps:Vec<_>=ps.iter().filter_map(|p|p.as_str().map(String::from)).collect();items[target]["data"]=files_data(&ps);}else{let imgs=|d:&Value|->Vec<Value>{if d["kind"]=="image"{vec![d.clone()]}else if d["kind"]=="image-collection"{d["images"].as_array().cloned().unwrap_or_default()}else{vec![]}};let mut images=imgs(&b);let more=imgs(&a);if images.is_empty()||more.is_empty(){return Err("Tipos incompatibles".into());}images.extend(more);if images.len()>10{return Err("Maximo 10 imagenes".into());}items[target]["data"]=json!({"kind":"image-collection","images":images});}items.remove(source);},
       "split"|"remove-part"=>{let i=index.ok_or("Elemento inexistente")?;let part=detach(&mut items[i]["data"],&value)?;if paths(&items[i]["data"]).is_empty(){items.remove(i);}if action=="split"{items.insert(0,json!({"id":uuid::Uuid::new_v4().to_string(),"data":part,"capturedAt":chrono::Utc::now().timestamp_millis(),"hitCount":1,"pinned":false}));}},
@@ -651,10 +823,34 @@ pub async fn library_action(
         let path_only=p.iter().any(|path|path.extension().and_then(|ext|ext.to_str()).is_some_and(|ext|ext.eq_ignore_ascii_case("mp4"))) && state.target.lock().map_err(|_|"Destino ocupado")?.is_some_and(paste::prefers_video_path);
         if path_only {crate::video_transcript::copy_paths(&app,&p)?;}else{crate::video_transcript::copy_files(&app,&p)?;}}
         if data["kind"]=="text"||data["kind"]=="image"{suppress_clipboard(&app);}
-        if action=="paste"{hide(&app)?;let target=state.target.lock().map_err(|_|"Destino ocupado")?.ok_or("No hay destino. Contenido copiado para pegar manualmente")?;paste::restore_and_paste(target)?;}return Ok(json!(true));},
-      "add"=>{let p:Vec<String>=value.as_array().ok_or("Archivos invalidos")?.iter().filter_map(|p|p.as_str().map(String::from)).filter(|p|Path::new(p).is_file()).take(10).collect();if !p.is_empty(){add(&store,files_data(&p))?;}return payload(&store);},
+        if action=="paste"{
+          let target=*state.target.lock().map_err(|_|"Destino ocupado")?;
+          drop(_guard);
+          hide(&app)?;
+          let target=target.ok_or("No hay destino. Contenido copiado para pegar manualmente")?;
+          if let Err(err)=paste::restore_and_paste(target) {
+            let _=store.event(&format!("Pegado desde portapapeles: {err}"));
+            return Err(err);
+          }
+        }
+        return Ok(json!(true));},
+      "add"=>{let p:Vec<String>=value.as_array().ok_or("Archivos invalidos")?.iter().filter_map(|p|p.as_str().map(String::from)).filter(|p|Path::new(p).is_file()).take(10).collect();if !p.is_empty(){add(&store,files_data(&p))?;let _=app.emit("library-changed",());}let out=payload(&store)?;return Ok(out);},
       _=>return Err("Accion no disponible todavia".into())
-    }save(&store,items)?;payload(&store)
+    }
+    let items = save(&store, items)?;
+    allow_external_paths(&app, &items);
+    let _ = app.emit("library-changed", ());
+    let startup = crate::startup::cached_enabled().unwrap_or(false);
+    let mut config = settings(&store)?;
+    if !config.is_object() { config = json!({}); }
+    config["launchAtLogin"] = json!(startup);
+    Ok(json!({
+        "items": items,
+        "settings": config,
+        "version": env!("CARGO_PKG_VERSION"),
+        "isStoreBuild": false,
+        "revision": format!("r{}-{}", current_revision(), usize::from(startup))
+    }))
 }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -667,6 +863,8 @@ pub async fn library_prepare_drag(
     if window.label() != "library" && !window.label().starts_with("media-") {
         return Err("Arrastre solo desde Biblioteca".into());
     }
+    // Pre-stage on pointer-down (never hover) so large videos/files are already
+    // exported before OLE DoDragDrop starts without causing disk I/O during cursor sweeps.
     tauri::async_runtime::spawn_blocking(move || {
         let data = rows(&app.state::<Store>())?.into_iter()
             .find(|i| i["id"] == id).ok_or("Elemento inexistente")?;
@@ -674,7 +872,6 @@ pub async fn library_prepare_drag(
         if files.is_empty() || files.iter().any(|p| !p.is_file()) {
             return Err("El archivo ya no existe".into());
         }
-        // Export before the drag gesture; large videos must not consume its duration.
         let (shared, _) = crate::video_transcript::package(&app.state::<Store>(), &files)?;
         crate::video_transcript::share_files(&app, &shared)?;
         let _ = crate::library_media::info(&app, &files[0]);
@@ -943,15 +1140,29 @@ pub async fn library_toggle(app: tauri::AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
 }
+fn schedule_idle_destroy(app: &tauri::AppHandle, hide_gen: u64) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(60));
+        let state = app.state::<Library>();
+        if state.hide_gen.load(Ordering::SeqCst) != hide_gen || state.is_open_requested() {
+            return;
+        }
+        if let Some(window) = app.get_webview_window("library") {
+            if !window.is_visible().unwrap_or(true) {
+                let _ = window.destroy();
+                crate::trim_process_working_set();
+            }
+        }
+    });
+}
 pub(crate) fn hide(app: &tauri::AppHandle) -> Result<(), String> {
-    app.state::<Library>().open_requested.store(false, std::sync::atomic::Ordering::SeqCst);
+    let hide_gen = app.state::<Library>().clear_open();
     if let Some(window) = app.get_webview_window("library") {
-        // A transparent webview must stop intercepting clicks before hiding.
         let _ = window.emit("library-close", ());
-        let input = window.set_ignore_cursor_events(true);
-        let hidden = window.hide();
-        crate::set_webview_memory_low(&window, true, false);
-        input.and(hidden).map_err(|e| e.to_string())?;
+        crate::floating_window::hide_passive(&window)?;
+        crate::set_webview_visible(&window, false);
+        schedule_idle_destroy(app, hide_gen);
     }
     Ok(())
 }
@@ -965,15 +1176,15 @@ fn toggle(app: tauri::AppHandle) -> Result<(), String> {
             .target
             .lock()
             .map_err(|_| "Destino ocupado")? = paste::capture();
-        app.state::<Library>().open_requested.store(true, std::sync::atomic::Ordering::SeqCst);
+        let gen = app.state::<Library>().begin_open();
+        // Wake WebView2 to normal visibility/memory BEFORE emitting library-open so hydration paints immediately.
+        crate::set_webview_visible(&w, true);
         let _ = w.emit("library-open", ());
-        // If the panel page is stuck (suspended renderer, lost event), reload it;
-        // a fresh page opens itself once hydrated while the request is pending.
         let watch = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(2));
             let Some(w) = watch.get_webview_window("library") else { return; };
-            if watch.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst)
+            if watch.state::<Library>().open_gen.load(Ordering::SeqCst) == gen
                 && !w.is_visible().unwrap_or(true)
             {
                 let _ = watch.state::<Store>().event("Portapapeles sin respuesta: recargando el panel");
@@ -1005,8 +1216,9 @@ fn toggle(app: tauri::AppHandle) -> Result<(), String> {
     .build()
     .map_err(|e| e.to_string())?;
     crate::floating_window::apply(&w)?;
+    #[cfg(not(windows))]
     w.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
-    app.state::<Library>().open_requested.store(true, std::sync::atomic::Ordering::SeqCst);
+    app.state::<Library>().begin_open();
     if let Some(m) = w.current_monitor().map_err(|e| e.to_string())? {
         let work = m.work_area();
         let scale = m.scale_factor();
@@ -1028,13 +1240,14 @@ pub fn library_window(app: tauri::AppHandle, window: tauri::WebviewWindow, opera
     }
     match operation.as_str() {
         "show" => {
-            if !app.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst) {
+            if !app.state::<Library>().is_open_requested() {
                 return Err("El panel ya se cerro".into());
             }
-            crate::set_webview_memory_low(&window, false, false);
-            window.show().map_err(|e| e.to_string())?;
+            crate::set_webview_visible(&window, true);
+            crate::floating_window::show_preserving_region(&window)?;
+            #[cfg(not(windows))]
             window.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
-            if !app.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst) {
+            if !app.state::<Library>().is_open_requested() {
                 return hide(&app);
             }
             if let Ok(mut started) = app.state::<Library>().opening.lock() {
@@ -1043,16 +1256,16 @@ pub fn library_window(app: tauri::AppHandle, window: tauri::WebviewWindow, opera
             Ok(())
         },
         "hide" => {
-            app.state::<Library>().open_requested.store(false, std::sync::atomic::Ordering::SeqCst);
-            let input = window.set_ignore_cursor_events(true);
-            let hidden = window.hide();
-            crate::set_webview_memory_low(&window, true, false);
-            input.and(hidden)
+            let hide_gen = app.state::<Library>().clear_open();
+            crate::floating_window::hide_passive(&window)?;
+            crate::set_webview_visible(&window, false);
+            schedule_idle_destroy(&app, hide_gen);
+            Ok(())
         },
-        "focus" => window.set_focus(),
+        "focus" => window.set_focus().map_err(|e| e.to_string()),
+        "blur" => Ok(()),
         _ => return Err("Accion invalida".into()),
     }
-    .map_err(|e| e.to_string())
 }
 #[tauri::command]
 pub fn library_cursor(
@@ -1073,93 +1286,109 @@ pub fn library_cursor(
     };
     #[cfg(target_os = "macos")]
     let cursor = window.cursor_position().map_err(|e| e.to_string())?;
+    let stick = u8_to_stick(STICK_POSITION.load(Ordering::SeqCst));
     #[allow(unused_mut)]
-    let mut value = json!({"x":(cursor.x-origin.x as f64)/scale,"y":(cursor.y-origin.y as f64)/scale,"displayWidth":size.width as f64/scale,"displayHeight":size.height as f64/scale,"stickPosition":settings(&app.state::<Store>())?["stickPosition"]});
+    let mut value = json!({"x":(cursor.x-origin.x as f64)/scale,"y":(cursor.y-origin.y as f64)/scale,"displayWidth":size.width as f64/scale,"displayHeight":size.height as f64/scale,"stickPosition":stick});
     #[cfg(windows)]
-    pointer_buttons(&mut value);
+    pointer_buttons(&app, &mut value);
     Ok(value)
 }
-// The open panel stays until a click outside it. "clicked" (the low bit) also
-// reports a click that started and ended between two polls.
 #[cfg(windows)]
-fn pointer_buttons(value: &mut Value) {
+fn any_mouse_button_down() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
-    let states = [VK_LBUTTON, VK_RBUTTON].map(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } as u16);
-    value["down"] = json!(states.iter().any(|state| state & 0x8000 != 0));
-    value["clicked"] = json!(states.iter().any(|state| state & 0x0001 != 0));
+    [VK_LBUTTON, VK_RBUTTON].iter().any(|key| (unsafe { GetAsyncKeyState(i32::from(key.0)) } as u16) & 0x8000 != 0)
+}
+// Track mouse clicks via live down-state transition (never the sticky 0x0001 bit, which fired
+// false closes 400 ms after Alt+C from pre-open clicks).
+#[cfg(windows)]
+fn pointer_buttons(app: &tauri::AppHandle, value: &mut Value) {
+    let down = any_mouse_button_down();
+    let prev = app.state::<Library>().pointer_was_down.swap(down, Ordering::SeqCst);
+    value["down"] = json!(down);
+    value["clicked"] = json!(down && !prev);
 }
 /// Where the closed shelf waits for the pointer, in physical pixels.
 #[cfg(windows)]
-struct Edge { x: i32, y: i32, width: i32, height: i32, scale: f64, stick: String }
+struct Edge { x: i32, y: i32, width: i32, height: i32, scale: f64, stick: &'static str }
 #[cfg(windows)]
 impl Edge {
-    fn read(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> Option<Self> {
-        let config = settings(&app.state::<Store>()).ok()?;
-        if !config["hoverActivation"].as_bool().unwrap_or(false) { return None; }
+    fn read(window: &tauri::WebviewWindow) -> Option<Self> {
+        if !HOVER_ENABLED.load(Ordering::SeqCst) { return None; }
         let (origin, size) = (window.outer_position().ok()?, window.inner_size().ok()?);
-        Some(Self { x: origin.x, y: origin.y, width: size.width as i32, height: size.height as i32,
-            scale: window.scale_factor().ok()?, stick: config["stickPosition"].as_str().unwrap_or("left").to_owned() })
+        Some(Self {
+            x: origin.x,
+            y: origin.y,
+            width: size.width as i32,
+            height: size.height as i32,
+            scale: window.scale_factor().ok()?,
+            stick: u8_to_stick(STICK_POSITION.load(Ordering::SeqCst)),
+        })
     }
-    /// Trigger band along the configured monitor edge (narrow enough not to misfire on sidebars).
+    /// Narrow edge trigger band (8 px logical) so sidebars never trigger accidental opens.
     fn near(&self, x: i32, y: i32) -> bool {
-        let band = (28. * self.scale) as i32;
-        let inside = x >= self.x - band && x <= self.x + self.width + band && y >= self.y - band && y <= self.y + self.height + band;
-        inside && match self.stick.as_str() {
+        let band = (8. * self.scale).max(4.) as i32;
+        let inside = x >= self.x && x <= self.x + self.width && y >= self.y && y <= self.y + self.height;
+        inside && match self.stick {
             "right" => x >= self.x + self.width - band,
             "top" => y <= self.y + band,
             _ => x <= self.x + band,
         }
     }
 }
-/// Watches for the pointer reaching the edge that opens the shelf on hover. The
-/// shelf's page used to ask for the pointer ten times a second for as long as
-/// Whispera ran; now nothing reaches the webview until the pointer is at that edge.
-/// Once open, the page tracks the pointer itself.
+/// Sleeps completely (0 CPU wakeups, 0 SQLite reads) whenever hover-to-open is disabled.
 #[cfg(windows)]
 fn watch_edge(app: tauri::AppHandle) {
     let _ = std::thread::Builder::new().name("whispera-library-edge".into()).spawn(move || {
         let mut edge: Option<Edge> = None;
         let mut read = std::time::Instant::now() - Duration::from_secs(60);
         let mut was_near = false;
-        let mut requested_at: Option<std::time::Instant> = None;
         loop {
-            // When hover-to-open is off, wake only once a second instead of ten times.
-            let delay = if edge.is_some() { 100 } else { 1000 };
-            std::thread::sleep(Duration::from_millis(delay));
-            let Some(window) = app.get_webview_window("library") else { continue; };
-            if app.state::<Library>().open_requested.load(std::sync::atomic::Ordering::SeqCst) {
-                if window.is_visible().unwrap_or(false) {
-                    requested_at = None;
-                    was_near = false;
-                    continue;
+            if !HOVER_ENABLED.load(Ordering::SeqCst) {
+                edge = None;
+                was_near = false;
+                if let Ok(guard) = HOVER_WAKE_LOCK.lock() {
+                    drop(HOVER_WAKE.wait_while(guard, |_| !HOVER_ENABLED.load(Ordering::SeqCst)));
                 }
-                // If hover grazed the edge and the panel did not open within 1.2s, clear the flag.
-                if requested_at.is_some_and(|at| at.elapsed() > Duration::from_millis(1200)) {
-                    app.state::<Library>().open_requested.store(false, std::sync::atomic::Ordering::SeqCst);
-                    requested_at = None;
-                } else {
-                    was_near = false;
-                    continue;
-                }
+                read = std::time::Instant::now() - Duration::from_secs(60);
+                continue;
             }
-            // Settings and monitors rarely change; the pointer is all that is read each time.
-            if read.elapsed() >= Duration::from_secs(2) {
-                edge = Edge::read(&app, &window);
+            std::thread::sleep(Duration::from_millis(80));
+            let Some(window) = app.get_webview_window("library") else {
+                was_near = false;
+                continue;
+            };
+            if window.is_visible().unwrap_or(false) {
+                was_near = false;
+                continue;
+            }
+            if read.elapsed() >= Duration::from_secs(2) || edge.is_none() {
+                edge = Edge::read(&window);
                 read = std::time::Instant::now();
             }
-            let Some(edge) = &edge else { was_near = false; continue; };
+            let Some(current_edge) = &edge else { was_near = false; continue; };
             let mut point = windows::Win32::Foundation::POINT::default();
             if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point) }.is_err() { continue; }
-            let near = edge.near(point.x, point.y);
-            // One more report after leaving lets the page cancel its pending open.
+            let near = current_edge.near(point.x, point.y);
+            // Always send leaving coordinates so the frontend cancels pending dwell cleanly.
             if near || was_near {
-                if near {
-                    app.state::<Library>().open_requested.store(true, std::sync::atomic::Ordering::SeqCst);
-                    requested_at = Some(std::time::Instant::now());
+                if near && !was_near {
+                    let state = app.state::<Library>();
+                    if let Ok(mut target) = state.target.lock() {
+                        *target = paste::capture();
+                    }
+                    if !state.is_open_requested() {
+                        state.begin_open();
+                    }
+                    crate::set_webview_visible(&window, true);
+                } else if !near && was_near {
+                    let state = app.state::<Library>();
+                    if !window.is_visible().unwrap_or(false) {
+                        state.clear_open();
+                    }
                 }
-                let mut value = json!({"x":(point.x-edge.x) as f64/edge.scale,"y":(point.y-edge.y) as f64/edge.scale,
-                    "displayWidth":edge.width as f64/edge.scale,"displayHeight":edge.height as f64/edge.scale,"stickPosition":edge.stick});
-                pointer_buttons(&mut value);
+                let mut value = json!({"x":(point.x-current_edge.x) as f64/current_edge.scale,"y":(point.y-current_edge.y) as f64/current_edge.scale,
+                    "displayWidth":current_edge.width as f64/current_edge.scale,"displayHeight":current_edge.height as f64/current_edge.scale,"stickPosition":current_edge.stick});
+                pointer_buttons(&app, &mut value);
                 let _ = app.emit_to("library", "library-cursor", value);
             }
             was_near = near;

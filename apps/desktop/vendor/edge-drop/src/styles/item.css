@@ -455,7 +455,6 @@
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.14s ease, transform 0.14s ease;
-  will-change: opacity, transform;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.75);
   z-index: 20;
 }

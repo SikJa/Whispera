@@ -127,6 +127,12 @@ fn ensure_hook(app: &tauri::AppHandle) -> Result<(), String> {
             std::thread::Builder::new()
                 .name("whispera-capture-shortcuts".into())
                 .spawn(move || {
+                    unsafe {
+                        use windows::Win32::System::Threading::{
+                            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+                        };
+                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+                    }
                     while let Ok(action) = receiver.recv() {
                         if !ENABLED.load(Ordering::SeqCst) {
                             continue;

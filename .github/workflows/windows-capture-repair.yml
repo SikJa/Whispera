@@ -5,6 +5,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  # Never tune ggml to the CI runner's CPU: a runner with AVX-512 produced a build
+  # that crashed with STATUS_ILLEGAL_INSTRUCTION on AVX2-only machines.
+  TRANSCRIBE_CMAKE_ARGS: -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON
 jobs:
   build:
     runs-on: windows-latest

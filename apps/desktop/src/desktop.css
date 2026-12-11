@@ -83,6 +83,8 @@
 .rule-row { border-radius: 8px; background: #ffffff03; margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
 .rule-row strong { font-weight: 500; color: #e1e4d8; }
 .rule-row button:not([data-slot]) { background: transparent; padding: 6px; color: #828e76; }
+.rule-tools { display: flex; gap: 2px; }
+.desktop-app .rule-row { grid-template-columns: minmax(0,1fr) minmax(0,1.2fr) 50px 76px; }
 .empty-state { padding: 75px 16px; text-align: center; color: #68745c; }
 .empty-state svg { margin: 0 auto 17px; stroke-width: 1.3; }
 .empty-state h2 { font-size: 15px; font-weight: 500; color: #c8d0bf; }

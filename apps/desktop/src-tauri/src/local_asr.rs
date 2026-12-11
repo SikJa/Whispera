@@ -539,10 +539,18 @@ static DETECTOR: Mutex<Option<VadSession>> = Mutex::new(None);
 
 /// Downloads (1.2 MB, once) the speech detector off the dictation path without
 /// loading it into RAM or probing Vulkan at startup; it loads lazily on first dictation.
-#[allow(dead_code)]
 pub async fn prepare_speech_detector() {
-    if !installed(&SPEECH_DETECTOR) {
-        let _ = download(&SPEECH_DETECTOR, false).await;
+    static DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_download) = DOWNLOAD.try_lock() else { return; };
+    // Retry transient network errors, then stop waking up in the background.
+    for delay in [5, 30, 120] {
+        if installed(&SPEECH_DETECTOR) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        if installed(&SPEECH_DETECTOR) || download(&SPEECH_DETECTOR, false).await.is_ok() {
+            return;
+        }
     }
 }
 

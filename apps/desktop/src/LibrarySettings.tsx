@@ -5,6 +5,7 @@ import { native } from './client';
 import { SettingsSwitch } from './ResourceControls';
 import {useAutoSave,AutoSaveStatus} from './useAutoSave';
 import LibraryBrowser from './LibraryBrowser';
+import WhisperaSelect from './WhisperaSelect';
 import PalettePanel from './PalettePanel';
 import {selectionFromHex,selectionHex} from './palette';
 import './LibraryBrowser.css';
@@ -18,10 +19,12 @@ export default function LibrarySettings() {
   const [ready,setReady]=useState(!native);
   const [loadError,setLoadError]=useState('');
   const [loadAttempt,setLoadAttempt]=useState(0);
-  const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   useEffect(()=>{let alive=true;if(native){setLoading(true);setReady(false);setLoadError('');void invoke<Partial<Preferences>>('library_preferences').then(p=>{if(alive){setValue({...defaults,...p});setReady(true);}}).catch(e=>{if(alive)setLoadError(String(e));}).finally(()=>{if(alive)setLoading(false);});}return()=>{alive=false;};},[loadAttempt]);
-  const autosave=useAutoSave<Preferences>(async next=>{setBusy(true);try{const patch=Object.fromEntries(Object.keys(defaults).map(key=>[key,next[key as keyof Preferences]]));await invoke('library_action',{action:'settings',id:null,value:patch});}finally{setBusy(false);}});
+  const autosave=useAutoSave<Preferences>(async next=>{
+    const patch=Object.fromEntries(Object.keys(defaults).map(key=>[key,next[key as keyof Preferences]]));
+    await invoke('library_action',{action:'settings',id:null,value:patch});
+  });
   const changeValue=(change:(p:Preferences)=>Preferences)=>setValue(p=>{const next=change(p);autosave.queue(next);return next;});
   const toggle=(key:keyof Preferences,label:string,description:string)=><div className="form-row" key={key}><label htmlFor={`library-${key}`}>{label}<span>{description}</span></label><SettingsSwitch id={`library-${key}`} label={label} checked={Boolean(value[key])} onChange={checked=>changeValue(p=>({...p,[key]:checked}))}/></div>;
   return <section aria-label="Portapapeles" className="library-section">
@@ -39,13 +42,13 @@ export default function LibrarySettings() {
     </div>
     <div id="library-panel-settings" role="tabpanel" aria-labelledby="library-tab-settings" hidden={tab!=='settings'}>
     {loadError&&<p className="notice" role="alert">{loadError} <button disabled={loading} onClick={()=>setLoadAttempt(attempt=>attempt+1)}>Reintentar lectura</button></p>}
-    <fieldset disabled={!native||loading||!ready||busy} style={{border:0,padding:0,margin:0,minWidth:0}}>
+    <fieldset disabled={!native||loading||!ready} style={{border:0,padding:0,margin:0,minWidth:0}}>
       <div className="form-row"><label>Color de fondo del portapapeles</label><PalettePanel title="Color de fondo del portapapeles" value={selectionFromHex(value.backgroundColor)} onChange={color=>changeValue(p=>({...p,backgroundColor:selectionHex(color)}))}/></div>
       {toggle('captureGlobal','Guardar lo copiado en otras aplicaciones','Textos, enlaces, imágenes y archivos. Se guarda localmente.')}
       {toggle('hoverActivation','Abrir al apoyar el cursor en el borde','Desactivado por defecto: usá el atajo de teclado para abrir el portapapeles sin aperturas accidentales.')}
       {toggle('incognito','Pausar el historial','No guardar nuevos elementos, incluidas las capturas de Whispera.')}
       <div className="form-row"><label htmlFor="library-limit">Capacidad del historial<span>Los elementos fijados se conservan.</span></label><input id="library-limit" type="number" min={10} max={1000} step={10} value={value.historyLimit} onChange={e=>changeValue(p=>({...p,historyLimit:Number(e.target.value)}))}/></div>
-      <div className="form-row"><label htmlFor="library-retention">Eliminar automáticamente</label><select id="library-retention" value={value.autoDeleteHours} onChange={e=>changeValue(p=>({...p,autoDeleteHours:Number(e.target.value)}))}>{[0,24,48,168,720].map(hours=><option value={hours} key={hours}>{hours===0?'Nunca':hours<168?`${hours} horas`:`${hours/24} días`}</option>)}{![0,24,48,168,720].includes(value.autoDeleteHours)&&<option value={value.autoDeleteHours}>{value.autoDeleteHours} horas</option>}</select></div>
+      <div className="form-row"><label htmlFor="library-retention">Eliminar automáticamente</label><WhisperaSelect id="library-retention" label="Eliminar automáticamente" value={String(value.autoDeleteHours)} onChange={hours=>changeValue(p=>({...p,autoDeleteHours:Number(hours)}))} options={[...new Set([0,24,48,168,720,value.autoDeleteHours])].map(hours=>({value:String(hours),label:hours===0?'Nunca':hours<168?`${hours} horas`:`${hours/24} días`}))}/></div>
       {toggle('clearUnpinnedOnRestart','Limpiar al reiniciar','Conservar solamente los elementos fijados.')}
       <h3>Voz de los videos</h3>
       {toggle('transcribeVideo','Transcribir el micrófono con Groq','Solo videos nuevos con Micrófono o Ambos. Usa tu clave, modelo y diccionario.')}

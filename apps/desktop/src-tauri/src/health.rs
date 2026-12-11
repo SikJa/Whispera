@@ -173,7 +173,10 @@ pub fn start(app: &tauri::AppHandle) {
             visible.retain(|label| windows.contains_key(label));
             if let Ok(mut beats) = health.beats.lock() { beats.retain(|label, _| windows.contains_key(label)); }
             for (label, window) in windows {
-                if !monitored_window(window.is_visible().unwrap_or(false), window.is_minimized().unwrap_or(false)) {
+                // A floating window left WS_VISIBLE with a 0x0 region is hidden for the user:
+                // hide it for real so it stops rendering and does not keep this loop awake.
+                crate::floating_window::heal_collapsed(&window);
+                if !monitored_window(crate::floating_window::on_screen(&window), window.is_minimized().unwrap_or(false)) {
                     visible.remove(&label);
                     continue;
                 }

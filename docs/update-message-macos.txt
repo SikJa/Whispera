@@ -1,1 +1,1 @@
-Ahora podés mover, contraer y cambiar el tamaño de las barras de captura. Mejoramos la protección contra cierres de texto inventados al terminar un dictado. Conserva tus preferencias y las mejoras anteriores. Disponible para Apple Silicon e Intel.
+Whispera más liviana y estable: nuevas secciones Transcribir y Convertir archivo, fondo con imagen, selectores nuevos, dictado en cola que vuelve a su campo y portapapeles más rápido. Disponible para Apple Silicon e Intel.

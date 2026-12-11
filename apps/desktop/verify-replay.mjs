@@ -1,3 +1,4 @@
+import {chooseOption} from './tests/select-option.mjs';
 import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
 import {createServer} from 'vite';
@@ -37,7 +38,7 @@ await page.evaluate(()=>{window.delayReplaySave=true;window.beforeReplayCalls=wi
 await page.getByRole('button',{name:'Guardando…',exact:true}).waitFor();assert.equal(await enable.isDisabled(),true);
 assert.equal(await page.evaluate(()=>window.calls.filter(c=>c.command==='replay_save_preferences').length-window.beforeReplayCalls),1,'Rapid clicks must not duplicate preference saves');
 await page.evaluate(()=>{window.delayReplaySave=false;window.finishReplaySave();});await page.getByRole('button',{name:'Activar grabación',exact:true}).waitFor();await enable.click();await page.getByRole('button',{name:'Desactivar grabación',exact:true}).waitFor();
-await page.locator('#replay-audio').selectOption('system');await page.waitForTimeout(120);assert.equal(await page.evaluate(()=>window.replayPrefs.audio),'system');
+await chooseOption(page,page.locator('#replay-audio'),'system');await page.waitForTimeout(120);assert.equal(await page.evaluate(()=>window.replayPrefs.audio),'system');
 await page.locator('#replay-seconds').fill('10');await page.locator('#replay-seconds').blur();await page.waitForTimeout(120);assert.equal(await page.evaluate(()=>window.replayPrefs.seconds),10);
 await page.evaluate(()=>window.emitNative('replay-status',{phase:'buffering',availableSeconds:5,encoder:'test',error:''}));
 await page.getByRole('button',{name:'Elegir tramo',exact:true}).click();

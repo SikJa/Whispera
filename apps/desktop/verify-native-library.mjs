@@ -33,13 +33,13 @@ try{
     const now=Date.now();let revision=1;
     const items=[{id:'text',data:{kind:'text',text:'Prueba segura de biblioteca',isUrl:false}},
       {id:'link',data:{kind:'text',text:'https://example.org',isUrl:true}},
-      {id:'image',data:{kind:'image',imageId:'C:\\fixture.png',width:1,height:1,bytes:68,ext:'png',preview:pixel}},
+      {id:'image',data:{kind:'image',imageId:'C:\\fixture.png',thumb:'C:\\cache\\thumb.png',width:1,height:1,bytes:68,ext:'png',preview:pixel}},
       {id:'video',data:{kind:'files',paths:['C:\\fixture.mp4'],entries:[{name:'fixture.mp4',ext:'mp4',size:100,isImage:false}]}},
       {id:'file',data:{kind:'files',paths:['C:\\fixture.pdf'],entries:[{name:'fixture.pdf',ext:'pdf',size:100,isImage:false}]}}]
       .map(i=>({...i,capturedAt:now,hitCount:1,pinned:false}));
     const settings={captureGlobal:true,tutorialCompleted:true,hoverActivation:false,language:'es',stickPosition:'left',soundEffects:false,...(localStorage.getItem('qa-library-background')?{backgroundColor:localStorage.getItem('qa-library-background')}:{})};
     window.__qa={calls:[],events:new Map(),settings,failSettings:false,cursor:sessionStorage.getItem('qa-library-open-tested')?null:{x:1100,y:400,stickPosition:'left',displayWidth:1280,displayHeight:800}};
-    window.__TAURI_INTERNALS__={convertFileSrc:path=>/\.mp4$/i.test(path)?'/fixture.mp4':pixel,transformCallback:fn=>fn,
+    window.__TAURI_INTERNALS__={convertFileSrc:(path,protocol)=>/\.mp4$/i.test(path)?'/fixture.mp4':protocol==='whispera-image'?(path.startsWith('thumbnail:')?pixel+'#thumb':pixel):/poster\.png$/i.test(path)?pixel:'',transformCallback:fn=>fn,
       invoke:async(command,args={})=>{
         window.__qa.calls.push({command,args});
         if(command==='library_cursor')return window.__qa.cursor;
@@ -48,7 +48,7 @@ try{
         if(command==='plugin:event|listen'){window.__qa.events.set(args.event,args.handler);return 1;}
         if(command==='library_media_info')return{previewPath:'C:\\poster.png',duration:12.7,video:true};
         if(command==='video_transcript_action')return{status:'ready',text:'Transcripcion de prueba del video.',error:''};
-        if(command==='library_state')return args.revision===String(revision)?{unchanged:true}:{items:structuredClone(items),settings:{...settings},revision:String(revision),version:'0.1.6',isStoreBuild:false};
+        if(command==='library_state')return args.revision===String(revision)?{unchanged:true}:{items:structuredClone(items),settings:{...settings},revision:String(revision),version:'0.1.6',isStoreBuild:false,openRequested:true};
         if(command==='library_action'){
           if(args.action==='settings'&&window.__qa.failSettings)throw Error('Fallo simulado al guardar');
           if(args.action==='settings'){Object.assign(settings,args.value);if(settings.backgroundColor)localStorage.setItem('qa-library-background',settings.backgroundColor);}
@@ -163,7 +163,8 @@ try{
   await page.locator('.item-main .preview-contract').focus();
   await page.keyboard.press('Enter');
   await page.locator('.header button[title="Archivos"]').click();
-  await page.waitForFunction(()=>document.querySelectorAll('.item-main').length===1,null,{timeout:15000});
+  // The card list follows the tab in a deferred render: wait for the Files page itself.
+  await page.waitForFunction(()=>{const cards=document.querySelectorAll('.item-main');return cards.length===1&&cards[0].getAttribute('data-id')==='file';},null,{timeout:15000});
   assert.equal(await page.locator('.item-main').getAttribute('data-id'),'file');
   await page.locator('.header button[title="Todos"]').click();
   await page.waitForFunction(()=>document.querySelectorAll('.item-main').length===5,null,{timeout:15000});
@@ -264,6 +265,31 @@ try{
     await page.evaluate(()=>window.__qa.events.get('library-open')({}));
     await page.waitForFunction(shows=>window.__qa.calls.filter(c=>c.command==='library_window'&&c.args.operation==='show').length>shows,shows);
   }
+  assert.ok(await page.evaluate(()=>window.__qa.calls.some(c=>c.command==='plugin:event|unlisten'&&c.args.event==='library-changed')),'closed panel must unsubscribe from library-changed');
+  assert.ok(await page.evaluate(()=>window.__qa.calls.filter(c=>c.command==='plugin:event|listen'&&c.args.event==='library-changed').length>=2),'reopened panel must subscribe to library-changed again');
+  assert.ok((await page.locator('.item-main[data-id="image"] img.thumb').getAttribute('src')).endsWith('#thumb'),'image cards use the bounded thumbnail');
+  // A prewarmed panel hydrates hidden: it must not show until Rust requests an open.
+  const parked=await browser.newPage({viewport:{width:1280,height:800}});
+  await silencePage(parked);
+  await parked.addInitScript(()=>{
+    window.__parked={calls:[],events:new Map()};
+    window.__TAURI_INTERNALS__={convertFileSrc:path=>path,transformCallback:fn=>fn,invoke:async(command,args={})=>{
+      window.__parked.calls.push({command,args});
+      if(command==='plugin:event|listen'){window.__parked.events.set(args.event,args.handler);return 1;}
+      if(command==='library_state')return{items:[{id:'text',data:{kind:'text',text:'Precarga',isUrl:false},capturedAt:Date.now(),hitCount:1,pinned:false}],settings:{captureGlobal:true,tutorialCompleted:true,hoverActivation:false,language:'es',stickPosition:'left',soundEffects:false},revision:'1',version:'0.1.6',isStoreBuild:false};
+      if(command==='library_window'&&args.operation==='pending')return false;
+      if(command==='library_cursor')return null;
+      return true;
+    }};
+  });
+  await parked.goto(`http://127.0.0.1:${server.address().port}/browser-preview.html`);
+  await parked.waitForFunction(()=>window.__parked.calls.some(c=>c.command==='library_window'&&c.args.operation==='pending'));
+  await parked.waitForTimeout(500);
+  assert.equal(await parked.evaluate(()=>window.__parked.calls.filter(c=>c.command==='library_window'&&c.args.operation==='show').length),0,'prewarmed panel stays parked');
+  assert.equal(await parked.evaluate(()=>window.__parked.calls.filter(c=>c.command==='plugin:event|listen'&&c.args.event==='library-changed').length),0,'parked panel does not subscribe to per-copy events');
+  await parked.evaluate(()=>window.__parked.events.get('library-open')({payload:21}));
+  await parked.waitForFunction(()=>window.__parked.calls.some(c=>c.command==='library_window'&&c.args.operation==='show'&&c.args.generation===21));
+  await parked.close();
   assert.deepEqual(errors,[]);
-  console.log('PASS native adapter: hydration, filters, no demo controls, subitem copy, file drag IPC, pin, clipped geometry; background presets/custom, persistence, contrast and original black restoration. OS clipboard/drag mocked; no visible Windows tests.');
+  console.log('PASS native adapter: hydration, filters, no demo controls, subitem copy, file drag IPC, pin, clipped geometry; background presets/custom, persistence, contrast and original black restoration; card thumbnails, parked prewarm and close-time unsubscribe. OS clipboard/drag mocked; no visible Windows tests.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

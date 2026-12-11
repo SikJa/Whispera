@@ -22,7 +22,13 @@
 .settings-sidebar .nav-group-toggle[aria-expanded=false] svg{transform:rotate(-90deg)}
 .settings-window .settings-sidebar[data-expanded=false] nav .nav-group-toggle{display:none}
 .settings-window .settings-sidebar nav button:not([data-slot]){min-height:32px;height:32px;padding:6px 10px}
-.settings-window .settings-sidebar .desktop-brand{padding-bottom:16px}
+ .settings-window .settings-sidebar .desktop-brand{padding-bottom:5px;min-width:0}
+.sidebar-header{display:flex;align-items:center;justify-content:space-between;gap:3px;flex:none;min-height:47px;margin-bottom:9px}
+.settings-sidebar .sidebar-toggle{display:grid;flex:none;place-items:center;width:28px;height:30px;padding:0;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--app-muted,#c2afbf);cursor:pointer}
+.settings-sidebar .sidebar-toggle:hover{background:#ffffff12;color:var(--app-ink,#f8edf4);border-color:var(--app-border,#ffffff26)}
+.settings-sidebar .sidebar-toggle:focus-visible{outline:2px solid var(--app-accent,#f4b59c);outline-offset:2px}
+.settings-sidebar[data-expanded=false] .sidebar-header{justify-content:center}
+.settings-sidebar[data-expanded=false] .sidebar-header .desktop-brand{display:none}
 .settings-window .settings-sidebar .sidebar-bottom{display:flex;flex-direction:column;align-items:stretch;gap:6px}
 .settings-sidebar .engine-status{white-space:nowrap}
 .sidebar-tooltip{position:fixed;z-index:1000;display:flex;align-items:center;min-height:32px;padding:0 11px;border-radius:8px;pointer-events:none;white-space:nowrap;font:500 12px "Instrument Sans Variable","Segoe UI",sans-serif;color:#171916;background:#eeeae2;box-shadow:0 5px 16px #0004}

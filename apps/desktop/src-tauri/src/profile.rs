@@ -48,6 +48,11 @@ fn override_path() -> Option<PathBuf> {
     directory.is_absolute().then(|| directory.join("whispera.sqlite"))
 }
 
+pub(crate) fn data_directory() -> Result<PathBuf, String> {
+    let database = match override_path() { Some(path) => path, None => database_path()? };
+    database.parent().map(Path::to_path_buf).ok_or_else(|| "Perfil sin directorio".into())
+}
+
 pub fn open(legacy: &Path) -> Result<Store, String> {
     match override_path() {
         Some(path) => open_at(&path, Path::new("")),

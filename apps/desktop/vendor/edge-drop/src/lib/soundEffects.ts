@@ -48,6 +48,18 @@ export function warmAudioContext(): void {
   }
 }
 
+/**
+ * Parks the shared AudioContext while the shelf is hidden. A running context keeps
+ * Chromium's audio render thread waking even in silence; the next sound resumes it.
+ */
+export function suspendAudioContext(): void {
+  try {
+    if (audioCtx && audioCtx.state === 'running') void audioCtx.suspend().catch(() => {})
+  } catch {
+    /* ignore Web Audio API restrictions */
+  }
+}
+
 // Global auto-unlock listener: resumes AudioContext on first pointerdown/mouseenter/keydown
 const win = typeof globalThis !== 'undefined' ? (globalThis as any).window : undefined
 if (win && win.addEventListener) {

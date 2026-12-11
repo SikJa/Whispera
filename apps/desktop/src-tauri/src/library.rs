@@ -25,10 +25,17 @@ static STICK_POSITION: AtomicU8 = AtomicU8::new(0);
 static HOVER_WAKE_LOCK: Mutex<()> = Mutex::new(());
 static HOVER_WAKE: Condvar = Condvar::new();
 static LIBRARY_IMAGES_DIR: OnceLock<PathBuf> = OnceLock::new();
-static ALLOWED_EXTERNAL: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+static ALLOWED_PREVIEWS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
 fn bump_revision() -> u64 {
     REVISION.fetch_add(1, Ordering::SeqCst) + 1
+}
+/// Card thumbnails finished in the background: the next snapshot must carry them.
+pub(crate) fn thumbnails_ready(app: &tauri::AppHandle) {
+    bump_revision();
+    if app.state::<Library>().is_open_requested() {
+        let _ = app.emit_to("library", "library-changed", ());
+    }
 }
 fn current_revision() -> u64 {
     REVISION.load(Ordering::SeqCst)
@@ -68,14 +75,13 @@ fn migrate_hover_default(store: &Store) {
         let _ = store.put("library_hover_default_off_v1", &true);
     }
 }
-fn allow_external_paths(app: &tauri::AppHandle, items: &[Value]) {
-    let images_dir = LIBRARY_IMAGES_DIR.get();
-    let lock = ALLOWED_EXTERNAL.get_or_init(|| Mutex::new(HashSet::new()));
+fn allow_video_sources(app: &tauri::AppHandle, items: &[Value]) {
+    let lock = ALLOWED_PREVIEWS.get_or_init(|| Mutex::new(HashSet::new()));
     let Ok(mut allowed) = lock.lock() else { return; };
     let scope = app.asset_protocol_scope();
     for item in items {
         for path in paths(&item["data"]) {
-            if images_dir.is_some_and(|dir| path.starts_with(dir)) || allowed.contains(&path) {
+            if !crate::library_media::is_video(&path) || allowed.contains(&path) {
                 continue;
             }
             if path.is_file() && scope.allow_file(&path).is_ok() {
@@ -109,24 +115,31 @@ pub struct Library {
     target: Mutex<Option<paste::Target>>,
     sequence: Mutex<Option<u64>>,
     open_gen: AtomicU64,
+    presented_gen: AtomicU64,
+    explicit_open: AtomicBool,
     next_open_gen: AtomicU64,
     hide_gen: AtomicU64,
     #[cfg(windows)]
     pointer_was_down: AtomicBool,
 }
 impl Library {
-    fn begin_open(&self) -> u64 {
+    fn begin_open(&self, explicit: bool) -> u64 {
         self.hide_gen.fetch_add(1, Ordering::SeqCst);
+        self.explicit_open.store(explicit, Ordering::SeqCst);
         let gen = self.next_open_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.open_gen.store(gen, Ordering::SeqCst);
+        // The parked WebView may have hydrated the same rows without requesting thumbnails.
+        bump_revision();
         #[cfg(windows)]
         self.pointer_was_down.store(any_mouse_button_down(), Ordering::SeqCst);
         gen
     }
-    fn is_open_requested(&self) -> bool {
+    pub(crate) fn is_open_requested(&self) -> bool {
         self.open_gen.load(Ordering::SeqCst) != 0
     }
     fn clear_open(&self) -> u64 {
+        self.presented_gen.store(0, Ordering::SeqCst);
+        self.explicit_open.store(false, Ordering::SeqCst);
         self.open_gen.store(0, Ordering::SeqCst);
         self.hide_gen.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -232,6 +245,37 @@ fn validate_preferences(patch: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+fn asset_paths(items: &[Value]) -> HashSet<PathBuf> {
+    items.iter().flat_map(|item| paths(&item["data"])).collect()
+}
+
+fn managed_image(path: &Path, directory: &Path) -> bool {
+    path.parent() == Some(directory)
+        && path.extension().is_some_and(|extension| extension == "png")
+        && path.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| {
+            uuid::Uuid::parse_str(stem).is_ok()
+                || (!stem.is_empty() && stem.len() <= 16 && stem.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+}
+
+fn remove_retired_assets(store: &Store, previous: HashSet<PathBuf>, items: &[Value]) {
+    let live = asset_paths(items);
+    for path in previous.difference(&live) {
+        let owned = LIBRARY_IMAGES_DIR.get().is_some_and(|directory| {
+            managed_image(path, directory) && is_managed_directory(directory)
+        });
+        crate::library_media::remove_source_preview(path);
+        if !owned || !fs::symlink_metadata(path).is_ok_and(|m| is_plain_file(&m)) {
+            continue;
+        }
+        if let Err(error) = fs::remove_file(path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                let _ = store.event(&format!("Portapapeles: no se pudo eliminar una imagen retirada: {error}"));
+            }
+        }
+    }
+}
+
 fn save(store: &Store, items: Vec<Value>) -> Result<Vec<Value>, String> {
     retain_and_save(store, rows(store)?, items, &settings(store)?)
 }
@@ -241,6 +285,7 @@ fn retain_and_save(store: &Store, previous: Vec<Value>, mut items: Vec<Value>, c
         store.put("library_items", &items)?;
         bump_revision();
         crate::library_media::sync_authorized(&items);
+        remove_retired_assets(store, asset_paths(&previous), &items);
     }
     Ok(items)
 }
@@ -297,10 +342,7 @@ fn add(store: &Store, data: Value) -> Result<(), String> {
     Ok(())
 }
 fn is_image_ext(ext: &str) -> bool {
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "ico" | "tif" | "tiff"
-    )
+    crate::library_media::image_mime(ext).is_some()
 }
 fn files_data(paths: &[String]) -> Value {
     let entries: Vec<Value> = paths.iter().map(|p| {
@@ -402,7 +444,17 @@ fn image_data(app: &tauri::AppHandle, image: tauri::image::Image<'_>) -> Result<
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let rgba = image.rgba();
     let fingerprint = image_hash(rgba, image.width(), image.height());
-    let path = dir.join(format!("{fingerprint}.png"));
+    // A new clipboard entry gets a fresh path. Existing stacks can share a copy.
+    let entries = rows(&app.state::<Store>())?;
+    let path = entries.iter().flat_map(|item| {
+        let data = &item["data"];
+        if let Some(images) = data["images"].as_array() { images.iter().collect::<Vec<_>>() }
+        else { vec![data] }
+    }).find_map(|data| {
+        let path = PathBuf::from(data["imageId"].as_str()?);
+        (data["fingerprint"].as_str() == Some(fingerprint.as_str())
+            && managed_image(&path, &dir) && path.is_file()).then_some(path)
+    }).unwrap_or_else(|| dir.join(format!("{}.png", uuid::Uuid::new_v4())));
     if !path.exists() {
         let bitmap = image::RgbaImage::from_raw(image.width(), image.height(), rgba.to_vec())
             .ok_or("Imagen no valida")?;
@@ -497,6 +549,21 @@ fn collect(app: &tauri::AppHandle) -> Result<(), String> {
     if changed { let _ = app.emit("library-changed", ()); }
     Ok(())
 }
+pub(crate) fn is_managed_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| {
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 == 0
+        }
+        #[cfg(not(windows))]
+        { true }
+    })
+}
+
 fn is_plain_file(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -533,9 +600,9 @@ pub fn start(app: &tauri::AppHandle) {
     if let Ok(root) = app.path().app_data_dir() {
         let dir = root.join("library-images");
         let _ = fs::create_dir_all(&dir);
-        let _ = app.asset_protocol_scope().allow_directory(&dir, false);
         let _ = LIBRARY_IMAGES_DIR.set(dir);
     }
+    crate::library_media::initialize_cache(app);
     let _ = recover_processing_videos(&store);
     if let Ok(items) = rows(&store) {
         crate::library_media::sync_authorized(&items);
@@ -555,6 +622,9 @@ pub fn start(app: &tauri::AppHandle) {
     let clipboard_events=app.get_webview_window("main").map(|w|crate::clipboard_events::subscribe(&w));
     #[cfg(windows)]
     watch_edge(app.clone());
+    if settings(&store).ok().is_none_or(|c| c["captureGlobal"] != false) {
+        prewarm(app);
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         let mut maintenance=std::time::Instant::now()-Duration::from_secs(3600);
@@ -578,14 +648,15 @@ pub fn start(app: &tauri::AppHandle) {
                 if let Ok(_guard) = GATE.lock() {
                     let store = app.state::<Store>();
                     if let Ok(items) = rows(&store).and_then(|items| save(&store, items)) {
+                        crate::library_media::prune_previews(&items);
                         if let Ok(root) = app.path().app_data_dir() {
                             let directory = root.join("library-images");
                             let used: Vec<_> =
                                 items.iter().flat_map(|i| paths(&i["data"])).collect();
-                            if let Ok(entries) = fs::read_dir(directory) {
+                            if let Some(entries) = is_managed_directory(&directory).then(|| fs::read_dir(&directory).ok()).flatten() {
                                 for entry in entries.flatten() {
                                     let path = entry.path();
-                                    if path.extension().is_some_and(|e| e == "png")
+                                    if managed_image(&path, &directory)
                                         && !used.contains(&path)
                                         && fs::symlink_metadata(&path).is_ok_and(|m| is_plain_file(&m))
                                     {
@@ -658,8 +729,10 @@ fn state_snapshot(store: &Store, revision: Option<&str>, startup: bool) -> Resul
 #[tauri::command]
 pub async fn library_state(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     revision: Option<String>,
 ) -> Result<Value, String> {
+    require_library_view(&window)?;
     let startup = crate::startup::cached_enabled()?;
     let fast_rev = format!("r{}-{}", current_revision(), usize::from(startup));
     if revision.as_deref() == Some(fast_rev.as_str()) {
@@ -675,23 +748,30 @@ pub async fn library_state(
         let mut items = rows(&store)?;
         let mut config = settings(&store)?;
         let previous_len = items.len();
+        let previous_paths = asset_paths(&items);
         retain_items(&mut items, &config);
         if items.len() != previous_len {
             store.put("library_items", &items)?;
             bump_revision();
             crate::library_media::sync_authorized(&items);
+            remove_retired_assets(&store, previous_paths, &items);
         }
-        allow_external_paths(&app, &items);
+        let final_rev = format!("r{}-{}", current_revision(), usize::from(startup));
+        allow_video_sources(&app, &items);
+        let open_requested = window.label() == "library" && app.state::<Library>().is_open_requested();
+        if open_requested {
+            crate::library_media::attach_thumbnails(&app, &mut items);
+        }
         if !config.is_object() {
             config = json!({});
         }
         config["launchAtLogin"] = json!(startup);
-        let final_rev = format!("r{}-{}", current_revision(), usize::from(startup));
         Ok(json!({
             "items": items,
             "settings": config,
             "version": env!("CARGO_PKG_VERSION"),
             "isStoreBuild": false,
+            "openRequested": open_requested,
             "revision": final_rev
         }))
     })
@@ -780,13 +860,27 @@ fn detach(data: &mut Value, request: &Value) -> Result<Value, String> {
     }
     Ok(extracted)
 }
+pub(crate) fn is_library_view(label: &str) -> bool {
+    matches!(label, "main" | "library") || label.starts_with("media-")
+}
+
+pub(crate) fn require_library_view(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if is_library_view(window.label()) {
+        Ok(())
+    } else {
+        Err("Vista fuera de la biblioteca".into())
+    }
+}
+
 #[tauri::command]
 pub async fn library_action(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     action: String,
     id: Option<String>,
     value: Value,
 ) -> Result<Value, String> {
+    require_library_view(&window)?;
     tauri::async_runtime::spawn_blocking(move||{
     let state=app.state::<Library>();let _guard=GATE.lock().map_err(|_|"Biblioteca ocupada")?;let store=app.state::<Store>();let mut items=rows(&store)?;
     if action=="settings" { return update_settings(&app,&value); }
@@ -838,7 +932,7 @@ pub async fn library_action(
       _=>return Err("Accion no disponible todavia".into())
     }
     let items = save(&store, items)?;
-    allow_external_paths(&app, &items);
+    allow_video_sources(&app, &items);
     let _ = app.emit("library-changed", ());
     let startup = crate::startup::cached_enabled().unwrap_or(false);
     let mut config = settings(&store)?;
@@ -1140,66 +1234,120 @@ pub async fn library_toggle(app: tauri::AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
 }
-fn schedule_idle_destroy(app: &tauri::AppHandle, hide_gen: u64) {
+/// Seconds a hidden panel stays resumed (but invisible, LOW memory target) before
+/// `TrySuspend` freezes its renderer. Quick close/reopen cycles skip the resume cost.
+const SUSPEND_AFTER_HIDE: Duration = Duration::from_secs(10);
+/// Delay before the panel WebView is prebuilt after launch, so the first Alt+C is warm too.
+const PREWARM_AFTER_START: Duration = Duration::from_secs(20);
+static BUILD: Mutex<()> = Mutex::new(());
+static COLD_OPEN: AtomicBool = AtomicBool::new(false);
+/// The hidden panel is kept alive instead of destroyed: a suspended WebView2 renderer
+/// keeps only ~1-5 MB in its working set (its commit is paged/compressed by Windows),
+/// while every rebuild cost 380-1491 ms of page load, React mount and hydration.
+fn schedule_idle_suspend(app: &tauri::AppHandle, hide_gen: u64) {
     let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(60));
+        std::thread::sleep(SUSPEND_AFTER_HIDE);
         let state = app.state::<Library>();
         if state.hide_gen.load(Ordering::SeqCst) != hide_gen || state.is_open_requested() {
             return;
         }
         if let Some(window) = app.get_webview_window("library") {
             if !window.is_visible().unwrap_or(true) {
-                let _ = window.destroy();
-                crate::trim_process_working_set();
+                park_webview(&window, hide_gen, true);
             }
         }
     });
 }
+#[cfg(windows)]
+fn park_webview(window: &tauri::WebviewWindow, hide_gen: u64, suspend: bool) {
+    let window_copy = window.clone();
+    let _ = window.with_webview(move |webview| unsafe {
+        use webview2_com::{Microsoft::Web::WebView2::Win32::{ICoreWebView2_3, ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW}, TrySuspendCompletedHandler};
+        use windows::core::Interface;
+        let shelf = window_copy.state::<Library>();
+        if shelf.hide_gen.load(Ordering::SeqCst) != hide_gen || shelf.is_open_requested()
+            || crate::floating_window::on_screen(&window_copy) { return; }
+        let controller = webview.controller();
+        if controller.SetIsVisible(false).is_err() { return; }
+        let Ok(core) = controller.CoreWebView2() else { return; };
+        if let Ok(memory) = core.cast::<ICoreWebView2_19>() {
+            let _ = memory.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+        }
+        if suspend && shelf.hide_gen.load(Ordering::SeqCst) == hide_gen && !shelf.is_open_requested() {
+            if let Ok(core) = core.cast::<ICoreWebView2_3>() {
+                let handler = TrySuspendCompletedHandler::create(Box::new(move |_, suspended| {
+                    let generation = window_copy.state::<Library>().open_gen.load(Ordering::SeqCst);
+                    if suspended && generation != 0 { wake_webview(&window_copy, generation, false); }
+                    Ok(())
+                }));
+                let _ = core.TrySuspend(&handler);
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn park_webview(window: &tauri::WebviewWindow, _hide_gen: u64, _suspend: bool) {
+    crate::set_webview_visible(window, false);
+}
+
+fn wake_webview(window: &tauri::WebviewWindow, generation: u64, notify: bool) {
+    let current = window.clone();
+    #[cfg(windows)]
+    let _ = window.with_webview(move |webview| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_3, ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL};
+        use windows::core::Interface;
+        if current.state::<Library>().open_gen.load(Ordering::SeqCst) != generation { return; }
+        let controller = webview.controller();
+        if let Ok(core) = controller.CoreWebView2() {
+            if let Ok(suspension) = core.cast::<ICoreWebView2_3>() { let _ = suspension.Resume(); }
+            if let Ok(memory) = core.cast::<ICoreWebView2_19>() {
+                let _ = memory.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            }
+        }
+        if controller.SetIsVisible(true).is_ok() && notify {
+            let _ = current.emit("library-open", generation);
+        }
+    });
+    #[cfg(not(windows))]
+    if current.state::<Library>().open_gen.load(Ordering::SeqCst) == generation && notify {
+        let _ = current.emit("library-open", generation);
+    }
+}
+
+fn park(app: &tauri::AppHandle, window: &tauri::WebviewWindow, hide_gen: u64) {
+    park_webview(window, hide_gen, false);
+    schedule_idle_suspend(app, hide_gen);
+}
 pub(crate) fn hide(app: &tauri::AppHandle) -> Result<(), String> {
-    let hide_gen = app.state::<Library>().clear_open();
+    let shelf = app.state::<Library>();
+    let previous = shelf.open_gen.load(Ordering::SeqCst);
+    let hide_gen = shelf.clear_open();
     if let Some(window) = app.get_webview_window("library") {
-        let _ = window.emit("library-close", ());
+        let _ = window.emit("library-close", previous);
         crate::floating_window::hide_passive(&window)?;
-        crate::set_webview_visible(&window, false);
-        schedule_idle_destroy(app, hide_gen);
+        park(app, &window, hide_gen);
     }
     Ok(())
 }
-fn toggle(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(w) = app.get_webview_window("library") {
-        if w.is_visible().map_err(|e| e.to_string())? {
-            return hide(&app);
-        }
-        *app.state::<Library>().opening.lock().map_err(|_|"Biblioteca ocupada")? = Some(std::time::Instant::now());
-        *app.state::<Library>()
-            .target
-            .lock()
-            .map_err(|_| "Destino ocupado")? = paste::capture();
-        let gen = app.state::<Library>().begin_open();
-        // Wake WebView2 to normal visibility/memory BEFORE emitting library-open so hydration paints immediately.
-        crate::set_webview_visible(&w, true);
-        let _ = w.emit("library-open", ());
-        let watch = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let Some(w) = watch.get_webview_window("library") else { return; };
-            if watch.state::<Library>().open_gen.load(Ordering::SeqCst) == gen
-                && !w.is_visible().unwrap_or(true)
-            {
-                let _ = watch.state::<Store>().event("Portapapeles sin respuesta: recargando el panel");
-                if let Ok(url) = w.url() { let _ = w.navigate(url); }
-            }
-        });
-        return Ok(()); // The frontend commits its hit region before showing.
+/// Keeps a long-lived panel on its monitor's current work area (resolution or
+/// taskbar changes while it was parked). Only touches the window when it differs.
+fn fit_to_monitor(w: &tauri::WebviewWindow) {
+    let Ok(Some(m)) = w.current_monitor().or_else(|_| w.primary_monitor()) else { return; };
+    let work = m.work_area();
+    let size = tauri::PhysicalSize::new(work.size.width, work.size.height);
+    let position = tauri::PhysicalPosition::new(work.position.x, work.position.y);
+    if w.inner_size().ok() != Some(size) {
+        let _ = w.set_size(size);
     }
-    *app.state::<Library>().opening.lock().map_err(|_|"Biblioteca ocupada")? = Some(std::time::Instant::now());
-    *app.state::<Library>()
-        .target
-        .lock()
-        .map_err(|_| "Destino ocupado")? = paste::capture();
+    if w.outer_position().ok() != Some(position) {
+        let _ = w.set_position(position);
+    }
+}
+fn build(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     let w = tauri::WebviewWindowBuilder::new(
-        &app,
+        app,
         "library",
         tauri::WebviewUrl::App("library/browser-preview.html".into()),
     )
@@ -1218,52 +1366,120 @@ fn toggle(app: tauri::AppHandle) -> Result<(), String> {
     crate::floating_window::apply(&w)?;
     #[cfg(not(windows))]
     w.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
-    app.state::<Library>().begin_open();
-    if let Some(m) = w.current_monitor().map_err(|e| e.to_string())? {
-        let work = m.work_area();
-        let scale = m.scale_factor();
-        let _ = w.set_size(tauri::LogicalSize::new(
-            work.size.width as f64 / scale,
-            work.size.height as f64 / scale,
-        ));
-        let _ = w.set_position(tauri::PhysicalPosition::new(
-            work.position.x,
-            work.position.y,
-        ));
+    fit_to_monitor(&w);
+    Ok(w)
+}
+/// Builds the hidden panel once after launch and parks it suspended, so even the
+/// first open of the session skips the cold page load.
+pub(crate) fn prewarm(app: &tauri::AppHandle) {
+    let app = app.clone();
+    let _ = std::thread::Builder::new().name("whispera-library-prewarm".into()).spawn(move || {
+        std::thread::sleep(PREWARM_AFTER_START);
+        let built = {
+            let Ok(_guard) = BUILD.lock() else { return; };
+            if app.get_webview_window("library").is_some() {
+                return;
+            }
+            match build(&app) {
+                Ok(w) => w,
+                Err(error) => {
+                    let _ = app.state::<Store>().event(&format!("Portapapeles: no se pudo precargar el panel: {error}"));
+                    return;
+                }
+            }
+        };
+        // Decided under BUILD so a concurrent Alt+C cannot be hidden by this park.
+        let Ok(_guard) = BUILD.lock() else { return; };
+        let hide_gen = app.state::<Library>().hide_gen.load(Ordering::SeqCst);
+        if !app.state::<Library>().is_open_requested() {
+            park(&app, &built, hide_gen);
+        }
+    });
+}
+fn toggle(app: tauri::AppHandle) -> Result<(), String> {
+    let _guard = BUILD.lock().map_err(|_| "Biblioteca ocupada")?;
+    if let Some(w) = app.get_webview_window("library") {
+        let shelf = app.state::<Library>();
+        let current = shelf.open_gen.load(Ordering::SeqCst);
+        if current != 0 && shelf.presented_gen.load(Ordering::SeqCst) == current {
+            drop(_guard);
+            return hide(&app);
+        }
+        if current != 0 && shelf.explicit_open.load(Ordering::SeqCst) { return Ok(()); }
+        *app.state::<Library>().opening.lock().map_err(|_|"Biblioteca ocupada")? = Some(std::time::Instant::now());
+        *app.state::<Library>()
+            .target
+            .lock()
+            .map_err(|_| "Destino ocupado")? = paste::capture();
+        let gen = app.state::<Library>().begin_open(true);
+        COLD_OPEN.store(false, Ordering::SeqCst);
+        fit_to_monitor(&w);
+        wake_webview(&w, gen, true);
+        let watch = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let Some(w) = watch.get_webview_window("library") else { return; };
+            if watch.state::<Library>().open_gen.load(Ordering::SeqCst) == gen
+                && watch.state::<Library>().presented_gen.load(Ordering::SeqCst) != gen
+            {
+                let _ = watch.state::<Store>().event("Portapapeles sin respuesta: recargando el panel");
+                if let Ok(url) = w.url() { let _ = w.navigate(url); }
+            }
+        });
+        return Ok(()); // The frontend commits its hit region before showing.
+    }
+    *app.state::<Library>().opening.lock().map_err(|_|"Biblioteca ocupada")? = Some(std::time::Instant::now());
+    *app.state::<Library>()
+        .target
+        .lock()
+        .map_err(|_| "Destino ocupado")? = paste::capture();
+    // Request the open before the page loads: on hydration it asks `pending`.
+    let generation = app.state::<Library>().begin_open(true);
+    COLD_OPEN.store(true, Ordering::SeqCst);
+    match build(&app) {
+        Ok(window) => wake_webview(&window, generation, true),
+        Err(error) => {
+            app.state::<Library>().clear_open();
+            return Err(error);
+        }
     }
     Ok(())
 }
 #[tauri::command]
-pub fn library_window(app: tauri::AppHandle, window: tauri::WebviewWindow, operation: String) -> Result<(), String> {
+pub fn library_window(app: tauri::AppHandle, window: tauri::WebviewWindow, operation: String, generation: Option<u64>, painted: Option<bool>) -> Result<Value, String> {
     if window.label() != "library" {
         return Err("Ventana invalida".into());
     }
+    let shelf = app.state::<Library>();
+    let current = shelf.open_gen.load(Ordering::SeqCst);
     match operation.as_str() {
+        "pending" => Ok(if current == 0 { json!(false) } else { json!(current) }),
         "show" => {
-            if !app.state::<Library>().is_open_requested() {
-                return Err("El panel ya se cerro".into());
-            }
-            crate::set_webview_visible(&window, true);
+            if current == 0 || generation != Some(current) { return Ok(json!(false)); }
+            wake_webview(&window, current, false);
             crate::floating_window::show_preserving_region(&window)?;
             #[cfg(not(windows))]
             window.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
-            if !app.state::<Library>().is_open_requested() {
-                return hide(&app);
-            }
+            if shelf.open_gen.load(Ordering::SeqCst) != current { return Ok(json!(false)); }
+            shelf.presented_gen.store(current, Ordering::SeqCst);
             if let Ok(mut started) = app.state::<Library>().opening.lock() {
-                if let Some(started) = started.take() { let _=app.state::<Store>().event(&format!("Portapapeles visible en {} ms desde solicitud",started.elapsed().as_millis())); }
+                if let Some(started) = started.take() {
+                    let cold = if COLD_OPEN.swap(false, Ordering::SeqCst) { " (panel recién creado)" } else { "" };
+                    let frame = if painted == Some(true) { "dos cuadros del renderer" } else { "layout listo; sin cuadro confirmado" };
+                    let _ = app.state::<Store>().event(&format!("Portapapeles #{current}: HWND mostrado a {} ms ({frame}){cold}", started.elapsed().as_millis()));
+                }
             }
-            Ok(())
+            Ok(Value::Null)
         },
         "hide" => {
-            let hide_gen = app.state::<Library>().clear_open();
+            if current == 0 || generation != Some(current) { return Ok(json!(false)); }
+            let hide_gen = shelf.clear_open();
             crate::floating_window::hide_passive(&window)?;
-            crate::set_webview_visible(&window, false);
-            schedule_idle_destroy(&app, hide_gen);
-            Ok(())
+            park(&app, &window, hide_gen);
+            Ok(Value::Null)
         },
-        "focus" => window.set_focus().map_err(|e| e.to_string()),
-        "blur" => Ok(()),
+        "focus" => window.set_focus().map(|_| Value::Null).map_err(|e| e.to_string()),
+        "blur" => Ok(Value::Null),
         _ => return Err("Accion invalida".into()),
     }
 }
@@ -1376,14 +1592,14 @@ fn watch_edge(app: tauri::AppHandle) {
                     if let Ok(mut target) = state.target.lock() {
                         *target = paste::capture();
                     }
-                    if !state.is_open_requested() {
-                        state.begin_open();
-                    }
-                    crate::set_webview_visible(&window, true);
+                    let generation = state.open_gen.load(Ordering::SeqCst);
+                    let generation = if generation == 0 { state.begin_open(false) } else { generation };
+                    wake_webview(&window, generation, false);
                 } else if !near && was_near {
                     let state = app.state::<Library>();
-                    if !window.is_visible().unwrap_or(false) {
-                        state.clear_open();
+                    if !state.explicit_open.load(Ordering::SeqCst) && !window.is_visible().unwrap_or(false) {
+                        let hide_gen = state.clear_open();
+                        park(&app, &window, hide_gen);
                     }
                 }
                 let mut value = json!({"x":(point.x-current_edge.x) as f64/current_edge.scale,"y":(point.y-current_edge.y) as f64/current_edge.scale,

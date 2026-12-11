@@ -3,7 +3,7 @@ import type { WhatsNewMessageKey } from "./whats-new-messages";
 /** Partes de Configuración a las que lleva el enlace de una página. */
 export type WhatsNewSection = "transcription" | "appearance";
 
-export type WhatsNewPageId = "performance" | "archdock" | "monitors" | "glass" | "dictation";
+export type WhatsNewPageId = "capture" | "video" | "dictation" | "clipboard" | "performance";
 
 export interface WhatsNewPage {
   id: WhatsNewPageId;
@@ -17,17 +17,13 @@ export interface WhatsNewPage {
  * actualizar a una versión nueva.
  */
 export const WHATS_NEW_PAGES: readonly WhatsNewPage[] = [
-  { id: "performance", hues: [156, 208] },
-  { id: "archdock", hues: [216, 266] },
-  { id: "monitors", hues: [36, 298] },
-  {
-    id: "glass",
-    hues: [288, 232],
-    link: { label: "glass.link", section: "appearance" },
-  },
+  { id: "capture", hues: [216, 266] },
+  { id: "video", hues: [36, 298] },
   {
     id: "dictation",
     hues: [14, 312],
     link: { label: "dictation.link", section: "transcription" },
   },
+  { id: "clipboard", hues: [288, 232] },
+  { id: "performance", hues: [156, 208] },
 ];

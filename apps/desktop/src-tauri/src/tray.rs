@@ -1,11 +1,8 @@
 //! Tray menu drawn by Whispera itself. A native Win32 menu cannot be styled
-//! (fixed bitmaps, misaligned accelerators), so a small prewarmed window opens
-//! next to the cursor and closes when it loses focus.
+//! (fixed bitmaps, misaligned accelerators), so a small window opens next to
+//! the cursor once its page is ready, and closes when it loses focus.
 use crate::storage::{Settings, Store};
-use std::{
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use std::{sync::Mutex, time::Duration};
 use tauri::{Emitter, Manager};
 
 const LABEL: &str = "tray-menu";
@@ -13,10 +10,33 @@ const WIDTH: f64 = 312.;
 
 #[derive(Default)]
 pub struct TrayMenu {
-    // A click on the tray icon first blurs (and hides) an open menu; the same
-    // click must not reopen it, so the icon behaves as a toggle.
-    hidden_at: Mutex<Option<Instant>>,
+    presentation: Mutex<Presentation>,
     height: Mutex<f64>,
+}
+
+#[derive(Default)]
+struct Presentation {
+    generation: u64,
+    pending: Option<tauri::PhysicalPosition<f64>>,
+    built: bool,
+    ready: bool,
+    shown: bool,
+    focused: bool,
+}
+
+impl Presentation {
+    fn request(&mut self, cursor: tauri::PhysicalPosition<f64>) {
+        self.generation += 1;
+        self.pending = Some(cursor);
+    }
+
+    fn take_ready_request(&mut self) -> Option<tauri::PhysicalPosition<f64>> {
+        if self.built && self.ready { self.pending.take() } else { None }
+    }
+
+    fn may_close_on_blur(&self) -> bool {
+        self.shown && self.focused && self.pending.is_none()
+    }
 }
 
 /// "Control+Shift+Space" becomes the keycaps ["Ctrl", "Shift", "Espacio"].
@@ -50,6 +70,8 @@ pub fn shortcut_keys(value: &str) -> Vec<String> {
 }
 
 fn window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    static CONSTRUCTION: Mutex<()> = Mutex::new(());
+    let _construction = CONSTRUCTION.lock().map_err(|_| "Menú ocupado")?;
     if let Some(window) = app.get_webview_window(LABEL) {
         return Ok(window);
     }
@@ -62,6 +84,7 @@ fn window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
+        .focused(false)
         .visible(false)
         .build()
         .map_err(|e| e.to_string())?;
@@ -69,15 +92,38 @@ fn window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     Ok(window)
 }
 
-/// Tray menu is created lazily on first click and destroyed after idle to save ~45 MB of WebView2 RAM.
-pub fn prewarm(_app: &tauri::AppHandle) {}
-
 pub fn show(app: &tauri::AppHandle, cursor: tauri::PhysicalPosition<f64>) -> Result<(), String> {
+    app.state::<TrayMenu>().presentation.lock().map_err(|_| "Menú ocupado")?.request(cursor);
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // A cold WebView2 must be built from a worker. Building synchronously
+        // inside the tray icon callback can block its owning message loop.
+        let result = window(&app).and_then(|window| {
+            let window_copy = window.clone();
+            let app_copy = app.clone();
+            window.run_on_main_thread(move || {
+                let result = (|| {
+                    app_copy.state::<TrayMenu>().presentation.lock().map_err(|_| "Menú ocupado")?.built = true;
+                    present(&app_copy, &window_copy)
+                })();
+                if let Err(error) = result {
+                    let _ = app_copy.state::<Store>().event(&format!("Menú de la bandeja: {error}"));
+                }
+            }).map_err(|error| error.to_string())
+        });
+        if let Err(error) = result {
+            let _ = app.state::<Store>().event(&format!("Menú de la bandeja: {error}"));
+        }
+    });
+    Ok(())
+}
+
+fn present(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> Result<(), String> {
     let state = app.state::<TrayMenu>();
-    if state.hidden_at.lock().map_err(|_| "Menú ocupado")?.is_some_and(|at| at.elapsed() < Duration::from_millis(250)) {
+    let Some(cursor) = state.presentation.lock().map_err(|_| "Menú ocupado")?.take_ready_request() else {
         return Ok(());
-    }
-    let window = window(app)?;
+    };
+    #[cfg(not(windows))]
     if window.is_visible().unwrap_or(false) {
         return hide(app);
     }
@@ -98,38 +144,77 @@ pub fn show(app: &tauri::AppHandle, cursor: tauri::PhysicalPosition<f64>) -> Res
     let y = if cy - h >= top { cy - h } else { cy }.clamp(top, (bottom - h).max(top));
     window.set_size(tauri::PhysicalSize::new(w as u32, h as u32)).map_err(|e| e.to_string())?;
     window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
-    crate::set_webview_visible(&window, true);
-    let _ = window.emit("tray-menu-open", ());
+    crate::set_webview_visible(window, true);
+    {
+        let mut presentation = state.presentation.lock().map_err(|_| "Menú ocupado")?;
+        presentation.shown = true;
+        presentation.focused = false;
+    }
     window.show().map_err(|e| e.to_string())?;
-    window.set_focus().map_err(|e| e.to_string())
+    window.set_focus().map_err(|e| e.to_string())?;
+    if window.is_focused().unwrap_or(false) {
+        state.presentation.lock().map_err(|_| "Menú ocupado")?.focused = true;
+    }
+    let _ = window.emit_to(LABEL, "tray-menu-open", ());
+    Ok(())
 }
 
-pub fn hide(app: &tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window(LABEL) {
-        let now = Instant::now();
-        if window.is_visible().unwrap_or(false) {
-            *app.state::<TrayMenu>().hidden_at.lock().map_err(|_| "Menú ocupado")? = Some(now);
+#[tauri::command]
+pub fn tray_menu_ready(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != LABEL {
+        return Err("Ventana de menú no válida".into());
+    }
+    app.state::<TrayMenu>().presentation.lock().map_err(|_| "Menú ocupado")?.ready = true;
+    present(&app, &window)
+}
+
+pub fn focus_changed(app: &tauri::AppHandle, focused: bool) {
+    let Some(window) = app.get_webview_window(LABEL) else { return; };
+    let actual = window.is_focused().unwrap_or(focused);
+    let should_close = app.state::<TrayMenu>().presentation.lock().is_ok_and(|mut presentation| {
+        if actual {
+            presentation.focused = presentation.shown;
+            false
+        } else {
+            presentation.may_close_on_blur()
         }
+    });
+    if should_close {
+        let _ = hide(app);
+    }
+}
+
+fn hide(app: &tauri::AppHandle) -> Result<(), String> {
+    let generation = {
+        let state = app.state::<TrayMenu>();
+        let mut presentation = state.presentation.lock().map_err(|_| "Menú ocupado")?;
+        if !presentation.shown && presentation.pending.is_none() { return Ok(()); }
+        presentation.pending = None;
+        presentation.shown = false;
+        presentation.focused = false;
+        presentation.generation += 1;
+        presentation.generation
+    };
+    if let Some(window) = app.get_webview_window(LABEL) {
         window.hide().map_err(|e| e.to_string())?;
         crate::set_webview_visible(&window, false);
-        // Destroy the tray WebView2 after 30s idle to reclaim its renderer RAM.
-        let app_copy = app.clone();
+        let app = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(30)).await;
-            let should_drop = app_copy
-                .state::<TrayMenu>()
-                .hidden_at
-                .lock()
-                .ok()
-                .and_then(|t| *t)
-                .is_some_and(|t| t == now);
-            if should_drop {
-                if let Some(w) = app_copy.get_webview_window(LABEL) {
-                    if !w.is_visible().unwrap_or(true) {
-                        let _ = w.destroy();
+            let Some(window) = app.get_webview_window(LABEL) else { return; };
+            let window_copy = window.clone();
+            let _ = window.run_on_main_thread(move || {
+                let state = app.state::<TrayMenu>();
+                let should_drop = state.presentation.lock().is_ok_and(|presentation| {
+                    presentation.generation == generation && !presentation.shown
+                });
+                if should_drop && !window_copy.is_visible().unwrap_or(true) && window_copy.destroy().is_ok() {
+                    if let Ok(mut presentation) = state.presentation.lock() {
+                        presentation.built = false;
+                        presentation.ready = false;
                     }
                 }
-            }
+            });
         });
     }
     Ok(())
@@ -225,6 +310,21 @@ pub fn run(app: &tauri::AppHandle, action: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_new_click_survives_an_old_blur_and_waits_for_a_ready_window() {
+        let mut state = Presentation { shown: true, focused: true, ..Default::default() };
+        assert!(state.may_close_on_blur());
+        let cursor = tauri::PhysicalPosition::new(123., 456.);
+        state.request(cursor);
+        assert!(!state.may_close_on_blur());
+        assert_eq!(state.take_ready_request(), None);
+        state.built = true;
+        assert_eq!(state.take_ready_request(), None);
+        state.ready = true;
+        assert_eq!(state.take_ready_request(), Some(cursor));
+        assert_eq!(state.take_ready_request(), None);
+    }
+
     #[test]
     fn shortcuts_become_keycaps() {
         assert_eq!(shortcut_keys("Control+Shift+Space"), ["Ctrl", "Shift", "Espacio"]);

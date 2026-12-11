@@ -33,7 +33,7 @@ function labelOf(item: LibraryItem) {
 }
 function Thumbnail({ path }: { path: string }) {
   const [failed, setFailed] = useState(false);
-  return failed ? <Image size={22}/> : <img src={convertFileSrc(path)} alt="" loading="lazy" draggable={false} onError={() => setFailed(true)}/>;
+  return failed ? <Image size={22}/> : <img src={convertFileSrc(path, 'whispera-image')} alt="" loading="lazy" draggable={false} onError={() => setFailed(true)}/>;
 }
 
 export default function LibraryBrowser() {

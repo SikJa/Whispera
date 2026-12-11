@@ -4,7 +4,7 @@
  * Split into Pinned (favorites) and Recent (everything else), then apply the
  * search query. Kept as a selector so components stay presentational.
  */
-import { useMemo } from 'react'
+import { useDeferredValue, useMemo } from 'react'
 import { useStore } from '../store/appStore'
 import type { ClipboardItemDto, TypeFilter } from '../../shared/types'
 import { basename, isImagePath } from '../lib/format'
@@ -61,12 +61,20 @@ export function itemMatchesTypeFilter(it: ClipboardItemDto, filter: TypeFilter):
 export interface GroupedItems {
   pinned: ClipboardItemDto[]
   recent: ClipboardItemDto[]
+  /** Filter and query the lists were computed for (they lag the store while a switch renders). */
+  typeFilter: TypeFilter
+  query: string
 }
 
+/**
+ * Filter and query are deferred: a tab click or keystroke commits the header at once,
+ * and the card list re-renders in an interruptible background pass instead of blocking
+ * the segmented control's animation.
+ */
 export function useFilteredItems(): GroupedItems {
   const items = useStore((s) => s.items)
-  const query = useStore((s) => s.query)
-  const typeFilter = useStore((s) => s.typeFilter)
+  const query = useDeferredValue(useStore((s) => s.query))
+  const typeFilter = useDeferredValue(useStore((s) => s.typeFilter))
   const tutorialStep = useStore((s) => s.tutorialStep)
 
   return useMemo(() => {
@@ -96,6 +104,6 @@ export function useFilteredItems(): GroupedItems {
       if (!itemMatchesTypeFilter(it, typeFilter)) continue
       ;(it.pinned ? pinned : recent).push(it)
     }
-    return { pinned, recent }
+    return { pinned, recent, typeFilter, query }
   }, [items, query, typeFilter, tutorialStep])
 }

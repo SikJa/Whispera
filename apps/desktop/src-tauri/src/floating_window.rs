@@ -170,6 +170,66 @@ fn popup_styles(style: u32, extended: u32) -> (u32, u32) {
     (style, extended)
 }
 
+#[cfg(any(target_os = "windows", test))]
+const WS_VISIBLE_BIT: u32 = 0x10000000;
+
+/// Style restores (Tao re-applies its cached styles on focus, drag and size updates) must
+/// never change visibility: only ShowWindow/SetWindowPos may. Otherwise a hidden floating
+/// window comes back as WS_VISIBLE with its 0x0 region, invisible to the user but still
+/// rendering, polling and keeping the watchdog awake.
+#[cfg(any(target_os = "windows", test))]
+fn guarded_style(old: u32, new: u32) -> u32 {
+    (popup_styles(new, 0).0 & !WS_VISIBLE_BIT) | (old & WS_VISIBLE_BIT)
+}
+
+/// Whether the window is really on screen: WS_VISIBLE and a non-empty region.
+/// Hidden floating windows keep a 0x0 region, so a stray WS_VISIBLE does not count.
+#[cfg(target_os = "windows")]
+pub fn on_screen(window: &tauri::WebviewWindow) -> bool {
+    use windows::Win32::{Foundation::RECT, Graphics::Gdi::{GetWindowRgnBox, NULLREGION}, UI::WindowsAndMessaging::IsWindowVisible};
+    let Ok(raw) = window.hwnd() else { return false; };
+    let hwnd = HWND(raw.0);
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() { return false; }
+        let mut rect = RECT::default();
+        GetWindowRgnBox(hwnd, &mut rect) != NULLREGION
+    }
+}
+#[cfg(not(target_os = "windows"))]
+pub fn on_screen(window: &tauri::WebviewWindow) -> bool {
+    window.is_visible().unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn is_collapsed(window: &tauri::WebviewWindow) -> bool {
+    use windows::Win32::{Foundation::RECT, Graphics::Gdi::{GetWindowRgnBox, NULLREGION}, UI::WindowsAndMessaging::IsWindowVisible};
+    let Ok(raw) = window.hwnd() else { return false; };
+    unsafe {
+        let hwnd = HWND(raw.0);
+        let mut rect = RECT::default();
+        IsWindowVisible(hwnd).as_bool() && GetWindowRgnBox(hwnd, &mut rect) == NULLREGION
+    }
+}
+
+/// Hides a window left WS_VISIBLE with an empty region.
+#[cfg(target_os = "windows")]
+pub fn heal_collapsed(window: &tauri::WebviewWindow) -> bool {
+    if !is_collapsed(window) {
+        return false;
+    }
+    let current = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        if is_collapsed(&current) {
+            let _ = hide_passive_on_main(&current);
+        }
+    });
+    true
+}
+#[cfg(not(target_os = "windows"))]
+pub fn heal_collapsed(_window: &tauri::WebviewWindow) -> bool {
+    false
+}
+
 /// WS_EX_NOACTIVATE: showing or clicking the window never takes the keyboard from the
 /// application the user is dictating into, so the paste finds its field still focused.
 #[cfg(any(target_os = "windows", test))]
@@ -210,7 +270,7 @@ unsafe extern "system" fn guard_popup(
     if message == WM_STYLECHANGING && lparam.0 != 0 {
         let styles = &mut *(lparam.0 as *mut STYLESTRUCT);
         match wparam.0 as i32 {
-            index if index == GWL_STYLE.0 => styles.styleNew = popup_styles(styles.styleNew, 0).0,
+            index if index == GWL_STYLE.0 => styles.styleNew = guarded_style(styles.styleOld, styles.styleNew),
             index if index == GWL_EXSTYLE.0 => styles.styleNew = extended_style(styles.styleNew, passive != 0),
             _ => {}
         }
@@ -278,17 +338,6 @@ pub fn hide_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     receive.recv().map_err(|e| e.to_string())?
 }
-/// Non-blocking hide variant for callers that do not need to wait on the UI thread.
-#[cfg(target_os = "windows")]
-#[allow(dead_code)]
-pub fn hide_passive_async(window: &tauri::WebviewWindow) -> Result<(), String> {
-    let window_copy = window.clone();
-    window
-        .run_on_main_thread(move || {
-            let _ = hide_passive_on_main(&window_copy);
-        })
-        .map_err(|e| e.to_string())
-}
 /// Toggles `WS_EX_NOACTIVATE` on a floating popup window so passive overlays can
 /// temporarily accept keyboard focus (e.g. search inputs) and return to passive mode.
 #[cfg(target_os = "windows")]
@@ -338,11 +387,6 @@ pub fn show_preserving_region(window: &tauri::WebviewWindow) -> Result<(), Strin
 }
 #[cfg(target_os = "macos")]
 pub fn hide_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
-    window.hide().map_err(|e| e.to_string())
-}
-#[cfg(target_os = "macos")]
-#[allow(dead_code)]
-pub fn hide_passive_async(window: &tauri::WebviewWindow) -> Result<(), String> {
     window.hide().map_err(|e| e.to_string())
 }
 #[cfg(target_os = "macos")]
@@ -433,6 +477,16 @@ mod tests {
         assert_ne!(ex & 0x80, 0);
         assert_ne!(ex & 0x00200000, 0);
         assert_eq!(popup_styles(0, 0).0 & 0x10000000, 0);
+    }
+    #[test]
+    fn style_restores_never_change_visibility() {
+        // A cached Tao style with WS_VISIBLE must not re-show a hidden window...
+        assert_eq!(guarded_style(0x86000000, 0x16cf0000) & WS_VISIBLE_BIT, 0);
+        // ...nor hide a shown one, while the popup contract still applies.
+        let shown = guarded_style(0x96000000, 0x06cf0000);
+        assert_ne!(shown & WS_VISIBLE_BIT, 0);
+        assert_eq!(shown & 0x00cf0000, 0);
+        assert_ne!(shown & 0x80000000, 0);
     }
     #[test]
     fn only_passive_windows_refuse_activation() {

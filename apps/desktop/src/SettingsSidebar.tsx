@@ -3,13 +3,13 @@
 import {useEffect,useId,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {LayoutGroup,motion,useReducedMotion} from 'motion/react';
-import {ChevronDown} from 'lucide-react';
+import {ChevronDown,PanelLeftClose,PanelLeftOpen} from 'lucide-react';
 import LiquidPanel from './LiquidPanel';
 import './settings-sidebar.css';
 
 type Item={id:string;name:string;icon:React.ComponentType<{size?:number}>;group?:string};
-export default function SettingsSidebar({items,value,onChange,expanded,brand,update,footer,count,badges={}}:{
-  items:readonly Item[];value:string;onChange:(id:string)=>void;expanded:boolean;
+export default function SettingsSidebar({items,value,onChange,expanded,onToggle,brand,update,footer,count,badges={}}:{
+  items:readonly Item[];value:string;onChange:(id:string)=>void;expanded:boolean;onToggle:()=>void;
   brand:React.ReactNode;update:React.ReactNode;footer:React.ReactNode;count:number;badges?:Record<string,string|undefined>;
 }){
   const aside=useRef<HTMLElement>(null);
@@ -36,7 +36,7 @@ export default function SettingsSidebar({items,value,onChange,expanded,brand,upd
     <LiquidPanel target={aside} expanded={expanded} onSettled={()=>setFilled(true)} onEmptied={()=>setFilled(false)}/>
     <motion.aside ref={aside} className="desktop-sidebar settings-sidebar liquid-sidebar" data-expanded={expanded} data-filled={filled} initial={false}
       animate={{width:expanded?224:64}} transition={reduce?{duration:0}:{type:'spring',visualDuration:.3,bounce:0}} onPointerLeave={hide}>
-      {brand}{update}
+      <div className="sidebar-header">{brand}<button type="button" className="sidebar-toggle" aria-label={expanded?'Contraer sidebar':'Expandir sidebar'} aria-expanded={expanded} onClick={onToggle}>{expanded?<PanelLeftClose size={16}/>:<PanelLeftOpen size={16}/>}</button></div>{update}
       <nav aria-label="Configuración" onScroll={hide}>
         {sections.map(section=><div className="sidebar-section" key={section.name}>
           {section.name==='Tu espacio'?<button className="nav-group-toggle" aria-label="Tu espacio" aria-expanded={!spaceCollapsed} aria-controls={spaceId} onClick={()=>{hide();setSpaceCollapsed(value=>!value);}}><span>Tu espacio</span><ChevronDown size={13}/></button>:section.name&&<p className="nav-group">{section.name}</p>}

@@ -1,3 +1,4 @@
+import {chooseOption} from './tests/select-option.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'vite';
 import {launchSilentBrowser} from './tests/silent-browser.mjs';
@@ -23,9 +24,9 @@ try{
    };
  });
  await page.goto(process.env.WHISPERA_TEST_URL||`http://127.0.0.1:${server.httpServer.address().port}`);
- await page.locator('#language').selectOption('en');
+ await chooseOption(page,page.locator('#language'),'en');
  await page.waitForFunction(()=>window.saveCalls.length===1);
- await page.locator('#model').selectOption('whisper-large-v3');
+ await chooseOption(page,page.locator('#model'),'whisper-large-v3');
  await page.waitForFunction(()=>window.savedSettings.language==='en'&&window.savedSettings.model==='whisper-large-v3');
  assert.equal(await page.getByRole('button',{name:'Guardar',exact:true}).count(),0);
  await page.getByRole('button',{name:'Apariencia',exact:true}).click();
@@ -69,14 +70,14 @@ try{
  assert.equal(await page.locator('.color-values code').textContent(),'#FFFFFF','the metallic model retains its restored original appearance');
  await page.getByRole('button',{name:'Apariencia',exact:true}).click();
  await page.evaluate(()=>window.failNext=true);
- await page.locator('#placement').selectOption('left');
+ await chooseOption(page,page.locator('#placement'),'left');
  await page.getByRole('button',{name:'Reintentar',exact:true}).waitFor();
  assert.equal(await page.evaluate(()=>window.savedSettings.placement),'right','a failed write is never reported as saved');
  await page.getByRole('button',{name:'Reintentar',exact:true}).click();
  await page.waitForFunction(()=>window.savedSettings.placement==='left');
  await page.reload();await page.getByRole('button',{name:'Apariencia',exact:true}).click();
  assert.match(await page.locator('.artwork-model-name').textContent(),/Carpeta metálica/);
- assert.equal(await page.locator('#placement').inputValue(),'left');
+ assert.equal(await page.locator('#placement').getAttribute('data-value'),'left');
  await page.screenshot({path:'../../.local/appearance-0.2.19.png'});
  console.log('PASS: automatic saving, edits during an in-flight write, visible failure/retry, persistence after reopen and selected artwork. Native IPC mocked.');
 }finally{await browser.close();await server?.close();}

@@ -5,6 +5,7 @@ import {open} from '@tauri-apps/plugin-dialog';
 import {ChevronDown} from 'lucide-react';
 import {native} from './client';
 import HotkeyInput from './HotkeyInput';
+import WhisperaSelect from './WhisperaSelect';
 import './replay.css';
 
 type Preferences={enabled:boolean;seconds:number;audio:string;folder:string;hotkey:string};
@@ -47,7 +48,7 @@ export default function ReplaySettings(){
     <div className="form-row"><label htmlFor="replay-folder">Carpeta de repeticiones<span title={value.folder}>{value.folder||'Creá una carpeta para mantener tus videos organizados.'}</span></label><button id="replay-folder" disabled={blocked} onClick={()=>void folder()}>{value.folder?'Cambiar ubicación':'Crear carpeta'}</button></div>
     <div className="form-row"><label htmlFor="replay-hotkey">Guardar los últimos segundos</label><HotkeyInput id="replay-hotkey" value={value.hotkey} disabled={blocked} onChange={hotkey=>void save({...value,hotkey})}/></div>
     <div className="form-row"><label htmlFor="replay-seconds">Tiempo a conservar<span>Entre 5 segundos y 10 minutos.</span></label><input id="replay-seconds" type="number" min={5} max={600} defaultValue={value.seconds} key={value.seconds} disabled={blocked} onBlur={event=>{const seconds=Number(event.target.value);if(seconds!==value.seconds){if(seconds>=5&&seconds<=600&&Number.isInteger(seconds))void save({...value,seconds});else{event.target.value=String(value.seconds);setMessage('Elegí entre 5 y 600 segundos.');}}}}/></div>
-    <div className="form-row"><label htmlFor="replay-audio">Audio de la repetición<span>Con audio, se transcribe únicamente el tramo que elegís.</span></label><select id="replay-audio" value={value.audio} disabled={blocked} onChange={e=>void save({...value,audio:e.target.value})}><option value="none">Sin audio</option><option value="system">Audio de la computadora</option><option value="microphone">Micrófono</option><option value="both">Computadora y micrófono</option></select></div>
+    <div className="form-row"><label htmlFor="replay-audio">Audio de la repetición<span>Con audio, se transcribe únicamente el tramo que elegís.</span></label><WhisperaSelect id="replay-audio" label="Audio de la repetición" value={value.audio} disabled={blocked} onChange={audio=>void save({...value,audio})} options={[{value:'none',label:'Sin audio'},{value:'system',label:'Audio de la computadora'},{value:'microphone',label:'Micrófono'},{value:'both',label:'Computadora y micrófono'}]}/></div>
     <div className="replay-status" role="status"><span>{status.phase==='buffering'?`${Math.floor(status.availableSeconds)} de ${value.seconds} segundos disponibles`:status.phase==='starting'?'Preparando grabación…':status.phase==='error'?'Grabación detenida':'Grabación desactivada'}</span>
       <button disabled={blocked||status.phase!=='buffering'||status.availableSeconds<1} onClick={()=>{setMessage('Preparando el video…');void invoke('replay_save').then(()=>{if(alive.current)setMessage('Preparación solicitada. El editor se abre automáticamente.');}).catch(e=>{if(alive.current)setMessage(String(e));});}}>Elegir tramo</button>
     </div>

@@ -26,7 +26,9 @@ try {
     window.editorContext={...window.editorContext,width:300,height:220,rect:{x:20,y:30,width:300,height:220}};
     window.emitNative('screen-editor-reset',window.editorContext);
   });
-  await page.waitForFunction(()=>window.pendingCrops.length===1&&window.feedback.busy);
+  // Loading the frozen background never disables the tools: the editor is usable at once.
+  await page.waitForFunction(()=>window.pendingCrops.length===1);
+  assert.equal(await page.evaluate(()=>window.feedback.busy),false,'tools stay enabled while the background loads');
   await page.evaluate(()=>{
     window.editorContext={...window.editorContext,width:320,height:240,rect:{x:40,y:50,width:320,height:240}};
     window.emitNative('screen-editor-reset',window.editorContext);

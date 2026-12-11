@@ -1,3 +1,4 @@
+import WhisperaSelect from './WhisperaSelect';
 import { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Cloud, Cpu, HardDrive } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
@@ -69,7 +70,7 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
     <header className="setup-head">
       <img src="/cristal/64x64.png" alt="" width="32" height="32" />
       <strong>Whispera</strong>
-      <select aria-label="Language / Idioma" value={lang} onChange={e => setLang(e.target.value as 'es' | 'en')}><option value="es">Español</option><option value="en">English</option></select>
+      <WhisperaSelect id="onboarding-language" label="Language / Idioma" value={lang} onChange={setLang} options={[{value:'es',label:'Español'},{value:'en',label:'English'}]}/>
     </header>
     <ol className="setup-progress" aria-label={t('Progreso', 'Progress')}>
       {labels.map((label, i) => <li key={i} data-state={i < step ? 'done' : i === step ? 'current' : 'next'} aria-current={step === i ? 'step' : undefined}><i />{label}</li>)}
@@ -112,7 +113,7 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
         <label htmlFor="setup-hotkey">{t('Atajo global', 'Global shortcut')}</label>
         <HotkeyInput lang={lang} id="setup-hotkey" value={settings.hotkey} onChange={hotkey => setSettings({ ...settings, hotkey })} />
         <label htmlFor="setup-language">{t('Idioma del audio', 'Audio language')}</label>
-        <select id="setup-language" value={settings.language} onChange={e => setSettings({ ...settings, language: e.target.value })}><option value="es">Español</option><option value="en">English</option><option value="pt">Português</option><option value="auto">Auto</option></select>
+        <WhisperaSelect id="setup-language" label="Idioma del audio" value={settings.language} onChange={language=>setSettings({...settings,language})} options={[{value:'es',label:'Español'},{value:'en',label:'English'},{value:'pt',label:'Português'},{value:'auto',label:'Auto'}]}/>
         <label className="setup-check"><input type="checkbox" checked={settings.autoPaste} onChange={e => setSettings({ ...settings, autoPaste: e.target.checked })} />{t('Pegar al terminar en la ventana original', 'Paste into the original window when finished')}</label>
         <label className="setup-check"><input type="checkbox" checked={info?.startup ?? false} onChange={e => setInfo({ complete: false, microphone: info?.microphone ?? null, startup: e.target.checked })} />{t(isMac ? 'Iniciar con macOS, oculto en la barra de menús' : 'Iniciar con Windows, oculto en bandeja', isMac ? 'Start with macOS, hidden in the menu bar' : 'Start with Windows, hidden in the tray')}</label>
       </>}

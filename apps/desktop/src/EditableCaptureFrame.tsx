@@ -1,11 +1,12 @@
 import {useEffect,useRef,useState,type PointerEvent} from 'react';
 import {invoke} from '@tauri-apps/api/core';
+import {listen} from '@tauri-apps/api/event';
 import CaptureFrame from './CaptureFrame';
 import {adjustSelection,type SelectionRect,type SelectionHandle} from './selection-geometry';
 export type CaptureContext={id:string;kind:'image'|'video';width:number;height:number;scale:number;hud_scale?:number;hud_above?:boolean;frame_color?:string;rect?:SelectionRect;monitor_width?:number;monitor_height?:number;source_label?:string};
 const handles:SelectionHandle[]=['n','ne','e','se','s','sw','w','nw'];
 export default function EditableCaptureFrame({context}:{context:CaptureContext}) {
-  const [rect,setRect]=useState(context.rect!),[busy,setBusy]=useState(false),[dragging,setDragging]=useState(false),[error,setError]=useState('');
+  const [rect,setRect]=useState(context.rect!),[busy,setBusy]=useState(false),[locked,setLocked]=useState(false),[dragging,setDragging]=useState(false),[error,setError]=useState('');
   const drag=useRef<{handle:SelectionHandle;rect:SelectionRect;x:number;y:number}|undefined>(undefined);
   const current=useRef(context.rect!),alive=useRef(true);
   const preview=useRef<{frame:number;pending?:SelectionRect;running?:Promise<void>;started?:Promise<unknown>}>({frame:0});
@@ -44,9 +45,11 @@ export default function EditableCaptureFrame({context}:{context:CaptureContext})
     window.addEventListener('keydown',key);
     return()=>window.removeEventListener('keydown',key);
   },[context.id,context.kind]);
+  // A drawing tool is active: the handles stop reacting until the pointer tool returns.
+  useEffect(()=>{let off:(()=>void)|undefined,live=true;void listen<boolean>('screen-frame-locked',e=>setLocked(e.payload)).then(f=>{if(live)off=f;else f();}).catch(()=>{});return()=>{live=false;off?.();};},[]);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;cancelAnimationFrame(preview.current.frame);preview.current.pending=undefined;};},[]);
   const start=(e:PointerEvent<HTMLButtonElement>,handle:SelectionHandle)=>{
-    if(busy||e.button!==0)return;e.preventDefault();e.stopPropagation();e.currentTarget.setPointerCapture(e.pointerId);
+    if(busy||locked||e.button!==0)return;e.preventDefault();e.stopPropagation();e.currentTarget.setPointerCapture(e.pointerId);
     drag.current={handle,rect:current.current,x:e.clientX,y:e.clientY};setError('');setDragging(true);
     preview.current.started=invoke('screen_frame_drag',{active:true});
     void preview.current.started.catch(e=>{if(alive.current)setError(String(e));});
@@ -85,7 +88,7 @@ export default function EditableCaptureFrame({context}:{context:CaptureContext})
       await invoke('screen_frame_drag',{active:false}).catch(()=>{});if(alive.current){setBusy(false);setDragging(false);}
     }
   };
-  const props=(handle:SelectionHandle)=>({disabled:busy,onPointerDown:(e:PointerEvent<HTMLButtonElement>)=>start(e,handle),onPointerMove:move,onPointerUp:()=>void finish(),onPointerCancel:()=>void finish(true),onLostPointerCapture:()=>void finish(true)});
+  const props=(handle:SelectionHandle)=>({disabled:busy||locked,onPointerDown:(e:PointerEvent<HTMLButtonElement>)=>start(e,handle),onPointerMove:move,onPointerUp:()=>void finish(),onPointerCancel:()=>void finish(true),onLostPointerCapture:()=>void finish(true)});
   return <div className="screen-indicator" aria-label="Área de captura editable">
     <CaptureFrame width={rect.width} height={rect.height} color={context.frame_color} image={context.kind==='image'} dragging={dragging} testId="recording-frame" className="editable-capture-frame" style={{left:rect.x,top:rect.y}}>
       {dragging && <div className="screen-selection-badge" style={{ top: rect.y >= 34 ? -32 : 8, left: 8 }}>{Math.round(rect.width)} × {Math.round(rect.height)}</div>}

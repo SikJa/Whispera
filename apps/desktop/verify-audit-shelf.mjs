@@ -96,7 +96,8 @@ try{
   await page.locator('.item-main .preview-contract').focus();
   await page.keyboard.press('Enter');
   await page.locator('.header button[title="Archivos"]').click();
-  await page.waitForFunction(()=>document.querySelectorAll('.item-main').length===1,null,{timeout:15000});
+  // The card list follows the tab in a deferred render: wait for the Files page itself.
+  await page.waitForFunction(()=>{const cards=document.querySelectorAll('.item-main');return cards.length===1&&cards[0].getAttribute('data-id')==='file';},null,{timeout:15000});
   assert.equal(await page.locator('.item-main').getAttribute('data-id'),'file');
   await page.locator('.header button[title="Todos"]').click();
   await page.waitForFunction(()=>document.querySelectorAll('.item-main').length===5,null,{timeout:15000});

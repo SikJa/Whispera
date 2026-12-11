@@ -9,7 +9,6 @@ html[data-settings-shell=true] body{background:transparent;color:var(--app-ink,#
 .desktop-app button:focus-visible,.desktop-app a:focus-visible,.desktop-app input:focus-visible{outline-color:var(--app-accent,#f4b59c)}
 .desktop-app .muted-note,.desktop-app .form-row label>span,.desktop-app .form-row label>small{color:var(--app-muted,#b4a0b2)}
 .desktop-app .desktop-titlebar{background:var(--app-surface,#2b2030);color:var(--app-ink,#f8edf4);border-color:#ffffff12}
-.file-import{background:var(--app-background,#211922);color:var(--app-ink,#f8edf4)}.file-import .import-header,.file-import .import-drop,.file-import .import-actions button{background:var(--app-card,#372939);color:var(--app-ink,#f8edf4)}.file-import .import-subtitle{color:var(--app-muted,#b4a0b2)}
 
 .desktop-app{--background:var(--app-background,#211922);--foreground:var(--app-ink,#f8edf4);--primary:var(--app-accent,#f4b59c);--primary-foreground:var(--app-background,#211922);--secondary:var(--app-card,#372939);--muted:var(--app-card,#372939);--muted-foreground:var(--app-muted,#b4a0b2);--ring:var(--app-accent,#f4b59c)}
 .desktop-app .settings-sidebar .sidebar-active-surface{background:var(--app-accent,#f4b59c)}
@@ -37,7 +36,17 @@ html[data-settings-shell=true] body{background:transparent;color:var(--app-ink,#
 .app-background-controls {display:flex;align-items:center;flex-wrap:wrap;gap:12px;}
 .app-background-controls>button {color:var(--app-muted);font-size:12px;}
 /* Keep the palette anchor still when a first custom color enables reset. */
-.app-background-reset:disabled {visibility:hidden;}
+ .app-background-reset:disabled {visibility:hidden;}
+.settings-window .desktop-app[data-wallpaper=true]{isolation:isolate;--liquid-fill:color-mix(in srgb,var(--app-surface,#24262a) 71%,transparent)}
+.settings-wallpaper{position:fixed;inset:0;z-index:-1;pointer-events:none;background:#151117}
+.settings-wallpaper img{width:100%;height:100%;object-fit:cover;display:block}
+.settings-wallpaper::after{content:'';position:absolute;inset:0;background:rgb(0 0 0 / var(--wallpaper-dim,.74))}
+.desktop-app[data-wallpaper=true] .settings-sidebar{backdrop-filter:blur(20px)}
+.app-background-controls .app-wallpaper-pick{display:inline-flex;align-items:center;gap:7px;padding:7px 10px;border:1px solid var(--app-border);border-radius:8px;background:color-mix(in srgb,var(--app-card) 65%,transparent);color:var(--app-ink);cursor:pointer}
+.app-wallpaper-pick:hover{border-color:var(--app-accent)}
+.app-wallpaper-dim{display:grid;grid-template-columns:auto minmax(60px,220px) 42px;align-items:center;gap:12px;margin-top:12px;font-size:12px;color:var(--app-muted)}
+.app-wallpaper-dim input{width:100%;accent-color:var(--app-accent);cursor:pointer}
+.app-wallpaper-dim output{font-size:12px;text-align:right;font-variant-numeric:tabular-nums}
 .desktop-app .palette-trigger {background:var(--app-card);color:var(--app-ink);}
 .desktop-app,.desktop-app-modal {--secondary-foreground:var(--app-ink);--border:var(--app-border);--foreground:var(--app-ink);--background:var(--app-background);--secondary:var(--app-card);--primary:var(--app-accent);--primary-foreground:var(--app-background);--ring:var(--app-accent);--muted-foreground:var(--app-muted);}
 .desktop-app .desktop-brand,.desktop-app .artwork-model-name,.desktop-app .artwork-arrow,.desktop-app .rule-row strong,.desktop-app .empty-state h2,.desktop-app .key-line label,.desktop-app .groq-guide summary,.desktop-app .guide-step strong {color:var(--app-ink);}

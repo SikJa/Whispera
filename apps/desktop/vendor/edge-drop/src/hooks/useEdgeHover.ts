@@ -418,7 +418,9 @@ export function useEdgeHover(): void {
       awaitingPointerEntry = false
       cancelClose()
     }
+    let acquiredFocus = document.hasFocus()
     const onExplicitOpen = () => {
+      acquiredFocus = document.hasFocus()
       awaitingPointerEntry = true
       cancelClose()
     }
@@ -692,9 +694,11 @@ export function useEdgeHover(): void {
     // switches focus away and immediately force-closes the panel with a tiny
     // grace period so the animation is not jarring (e.g. user Alt+Tabs to
     // quickly read something and comes back — 400 ms gives them a moment).
+    const onWindowFocus = () => { acquiredFocus = true; cancelClose() }
     const onWindowBlur = () => {
       const state = useStore.getState()
-      if (!state.open) return
+      if (!state.open || !acquiredFocus || document.hasFocus()) return
+      acquiredFocus = false
       // Don't close during an external OS file drag — the drag surface may
       // temporarily shift focus to the OS drag-ghost or file manager.
       if (state.dragActive || state.internalDragReq || stickyPanel) return
@@ -732,6 +736,7 @@ export function useEdgeHover(): void {
 
     // ── register ───────────────────────────────────────────────────────────
     window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('focus', onWindowFocus)
     window.addEventListener('blur', onWindowBlur)
     window.addEventListener('panel:open-request', onExplicitOpen)
     window.addEventListener(PANEL_LEAVE_EVENT, onPanelLeave)
@@ -746,6 +751,7 @@ export function useEdgeHover(): void {
       unsubCursorEdge()
       unsubOpen()
       window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('focus', onWindowFocus)
       window.removeEventListener('blur', onWindowBlur)
       window.removeEventListener('panel:open-request', onExplicitOpen)
       window.removeEventListener(PANEL_LEAVE_EVENT, onPanelLeave)

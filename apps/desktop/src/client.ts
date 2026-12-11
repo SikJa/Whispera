@@ -1,13 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 import { finishHotkeyCapture } from './hotkey-capture';
+import {BUNDLED_WALLPAPER,DEFAULT_APP_BACKGROUND,DEFAULT_APP_THEME} from './app-theme-data';
 export const native = "__TAURI_INTERNALS__" in window;
-export type Settings = { model: string; language: string; hotkey: string; color: string; pattern: "wave" | "stairs"; placement: "right" | "left" | "top" | "bottom"; autoCopy: boolean; autoPaste: boolean; soundTheme: string; sounds: boolean; recorderScale: number; dictationArtwork?: "original" | "metallic" | "realistic"; metallicColor?: string; metallicOriginal?: boolean; artworkColors?: Record<string, string>; appTheme?: string; appBackground?: string; trimSilence: boolean; watchdog: boolean; incrementalTranscription: boolean; microphone?: string; transcriptionEngine?: "groq" | "local"; localModel?: string };
+export type Settings = { model: string; language: string; hotkey: string; color: string; pattern: "wave" | "stairs"; placement: "right" | "left" | "top" | "bottom"; autoCopy: boolean; autoPaste: boolean; soundTheme: string; sounds: boolean; recorderScale: number; dictationArtwork?: "original" | "metallic" | "realistic"; metallicColor?: string; metallicOriginal?: boolean; artworkColors?: Record<string, string>; appTheme?: string; appBackground?: string; appBackgroundImage?: string; appBackgroundDim?: number; trimSilence: boolean; watchdog: boolean; incrementalTranscription: boolean; microphone?: string; transcriptionEngine?: "groq" | "local"; localModel?: string };
 export type Rule = { id: string; source: string; target: string; enabled: boolean };
 export type Transcript = { id: string; timestamp: string; text: string };
 export type Snapshot = { settings: Settings; rules: Rule[]; history: Transcript[]; keyConfigured: boolean; logs: string[]; native: boolean };
-const defaults: Snapshot = { settings: { model: "whisper-large-v3-turbo", language: "es", hotkey: "|", color: "#9024DC", pattern: "wave", placement: "right", autoCopy: true, autoPaste: true, soundTheme: 'cristal', sounds: true, recorderScale: .85, dictationArtwork: "original", metallicColor: "#ffffff", metallicOriginal: true, artworkColors: {}, trimSilence: true, watchdog: true, incrementalTranscription: true, microphone: "", transcriptionEngine: "groq", localModel: "parakeet-v3" }, rules: [], history: [], keyConfigured: false, logs: [], native: false };
+const defaults: Snapshot = { settings: { model: "whisper-large-v3-turbo", language: "es", hotkey: "|", color: "#000000", pattern: "wave", placement: "right", autoCopy: true, autoPaste: true, soundTheme: 'cristal', sounds: true, recorderScale: .85, dictationArtwork: "original", metallicColor: "#ffffff", metallicOriginal: true, artworkColors: {}, appTheme:DEFAULT_APP_THEME, appBackground:DEFAULT_APP_BACKGROUND, appBackgroundImage:BUNDLED_WALLPAPER, appBackgroundDim:74, trimSilence: true, watchdog: true, incrementalTranscription: true, microphone: "", transcriptionEngine: "groq", localModel: "parakeet-v3" }, rules: [], history: [], keyConfigured: false, logs: [], native: false };
 let preview: Snapshot = structuredClone(defaults);
-try { const stored = localStorage.getItem("whispera-v2-preview"); if (stored) preview = { ...defaults, ...JSON.parse(stored), native: false, keyConfigured: false }; } catch { /* Keep empty preview on invalid storage. */ }
+try {
+  const stored=localStorage.getItem("whispera-v2-preview");
+  if(stored) {
+    const saved=JSON.parse(stored);
+    const settings=saved.settings?{...defaults.settings,color:"#9024DC",appTheme:"plum",appBackground:"",appBackgroundImage:"",...saved.settings}:defaults.settings;
+    preview={...defaults,...saved,settings,native:false,keyConfigured:false};
+  }
+} catch { /* Keep empty preview on invalid storage. */ }
 const persist = () => { try { localStorage.setItem("whispera-v2-preview", JSON.stringify(preview)); } catch { /* Optional preview persistence. */ } };
 export async function snapshot(): Promise<Snapshot> { if(native)return invoke("snapshot"); return structuredClone({...preview,settings:{...defaults.settings,...preview.settings}}); }
 export async function readSettings(): Promise<Settings> { return native ? invoke('read_settings') : structuredClone({...defaults.settings,...preview.settings}); }

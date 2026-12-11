@@ -43,12 +43,14 @@ export default function FloatingRecorder() {
     if(!native)return;
     let pending=false; let disposed=false; let previous=''; let dirty=false; let last=0;
     let timer:ReturnType<typeof setTimeout>|undefined;
-    let settleTimer:ReturnType<typeof setTimeout>|undefined;
-    let lateSettleTimer:ReturnType<typeof setTimeout>|undefined;
+    // Follow the spring animation of the controls (they slide out of the folder) for a short
+    // burst, so the Win32 region never freezes mid-flight and clips a button. Identical shapes
+    // are skipped before IPC, and nothing runs once the burst ends.
+    let burstTimer:ReturnType<typeof setTimeout>|undefined;
+    let burstUntil=0;
     const clearTimers=()=>{
       clearTimeout(timer); timer=undefined;
-      clearTimeout(settleTimer); settleTimer=undefined;
-      clearTimeout(lateSettleTimer); lateSettleTimer=undefined;
+      clearTimeout(burstTimer); burstTimer=undefined;
     };
     const refresh=async()=>{
       timer=undefined;
@@ -73,11 +75,15 @@ export default function FloatingRecorder() {
       if(document.hidden){previous='';clearTimers();return;}
       schedule();
       if(withSettle){
-        clearTimeout(settleTimer);
-        settleTimer=setTimeout(()=>{settleTimer=undefined;schedule();},220);
-        clearTimeout(lateSettleTimer);
-        lateSettleTimer=setTimeout(()=>{lateSettleTimer=undefined;schedule();},520);
+        burstUntil=performance.now()+1200;
+        if(burstTimer===undefined)burstTimer=setTimeout(tick,60);
       }
+    };
+    const tick=()=>{
+      burstTimer=undefined;
+      if(disposed||document.hidden)return;
+      schedule();
+      if(performance.now()<burstUntil)burstTimer=setTimeout(tick,60);
     };
     const shown=()=>{previous='';trigger(true);};
     const root=document.querySelector('.floating-recorder')!;
@@ -114,17 +120,21 @@ export default function FloatingRecorder() {
   }, [state.phase, open, scale, settings?.placement, settings?.dictationArtwork, Boolean(error || state.error)]);
   const recording = ['recording', 'paused'].includes(state.phase);
   useEffect(() => {
-    let disposed = false; let refreshed = 0;
+    let disposed = false; let refreshed = 0; let phase = 'idle';
+    const active = () => phase === 'recording' || phase === 'paused' || phase === 'processing';
     async function poll() {
       try {
-        if (native) { const value = await invoke<State>('recording_state'); if (!disposed) setState(previous=>shallowEqual(previous,value)?previous:value); }
-        if (Date.now() - refreshed > 1500) { const value = await readSettings(); if (!disposed) { cacheSettings(value); setSettings(previous=>shallowEqual(previous,value)?previous:value); } refreshed = Date.now(); }
+        if (native) { const value = await invoke<State>('recording_state'); phase = value.phase; if (!disposed) setState(previous=>shallowEqual(previous,value)?previous:value); }
+        // Settings only change from Configuración: never re-read them every tick while dictating.
+        if (!active() && Date.now() - refreshed > 1500) { const value = await readSettings(); if (!disposed) { cacheSettings(value); setSettings(previous=>shallowEqual(previous,value)?previous:value); } refreshed = Date.now(); }
       } catch (e) { if (!disposed) setError(String(e)); }
     }
-    const stop=visiblePoll(poll,250);
-    // Rust announces phase changes immediately (dictation shortcut); the poll stays as a fallback.
-    const unlisten=native?listen('recording-changed',()=>{void poll();}).catch(()=>undefined):Promise.resolve(undefined);
-    return () => { disposed = true;stop();void unlisten.then(off=>off?.()); };
+    // Fast ticks only while the timer/progress is moving; Rust pushes every phase change
+    // ('recording-changed'), so at rest a slow fallback is enough.
+    const stop=visiblePoll(poll,()=>active()?250:5000);
+    const unlisten=native?listen('recording-changed',()=>stop.kick()).catch(()=>undefined):Promise.resolve(undefined);
+    const unlistenShown=native?listen('recorder-shown',()=>{refreshed=0;stop.kick();}).catch(()=>undefined):Promise.resolve(undefined);
+    return () => { disposed = true;stop();void unlisten.then(off=>off?.());void unlistenShown.then(off=>off?.()); };
   }, []);
   useEffect(() => {
     if (state.phase !== 'recording' && state.phase !== 'processing') return;

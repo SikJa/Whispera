@@ -17,10 +17,11 @@ async function fresh(){
    window.__qa.calls.push({command,args});
    if(command==='library_state')return args.revision===String(revision)?{unchanged:true}:{items:structuredClone(items),settings:{...settings},revision:String(revision),version:'0.2.22',isStoreBuild:false};
    if(command==='library_action'){
-    if(window.__qa.failDelete&&['clear','delete'].includes(args.action))throw Error('Fallo simulado; conservar datos');
+    if(window.__qa.failDelete&&['clear','delete','delete-batch'].includes(args.action))throw Error('Fallo simulado; conservar datos');
     if(args.action==='settings')Object.assign(settings,args.value);
     if(args.action==='pin')items.find(i=>i.id===args.id).pinned=args.value;
     if(args.action==='delete'){const i=items.findIndex(i=>i.id===args.id);if(i>=0)items.splice(i,1);}
+    if(args.action==='delete-batch')for(const id of args.value){const i=items.findIndex(i=>i.id===id);if(i>=0)items.splice(i,1);}
     if(args.action==='clear'){for(let i=items.length-1;i>=0;i--)if(!items[i].pinned)items.splice(i,1);}
     revision++;return structuredClone(settings);
    }
@@ -33,7 +34,7 @@ try{
  for(const [label,expected] of [['Borrar la última hora',['recent']],['Borrar las últimas 6 horas',['recent','three']],['Borrar las últimas 24 horas',['recent','three','twelve']]]){
   const p=await fresh();await p.locator('.footer .text-btn').click();await p.getByRole('button',{name:label,exact:true}).click();
   await p.waitForFunction(n=>window.__qa.items.length===6-n,expected.length);
-  const deleted=await p.evaluate(()=>window.__qa.calls.filter(c=>c.command==='library_action'&&c.args.action==='delete').map(c=>c.args.id));assert.deepEqual(deleted.sort(),expected.sort());
+  const deleted=await p.evaluate(()=>window.__qa.calls.filter(c=>c.command==='library_action'&&['delete','delete-batch'].includes(c.args.action)).flatMap(c=>c.args.action==='delete'?[c.args.id]:c.args.value));assert.deepEqual(deleted.sort(),expected.sort());
   assert.ok(await p.evaluate(()=>window.__qa.items.some(i=>i.id==='pinned')));results.push({case:label,deleted,keptPinned:true,passed:true});await p.close();
  }
  {

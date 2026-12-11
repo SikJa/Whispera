@@ -22,11 +22,11 @@
 | Sistema | Instalador | App comprimida, sin instalador |
 | --- | --- | --- |
 | Windows estable | [Instalador EXE](https://github.com/SikJa/Whispera/releases/latest/download/Whispera-setup.exe) | No incluida |
-| macOS 13+ · Apple Silicon · beta 5 | [DMG](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.5/Whispera_0.3.0-beta.5_aarch64.dmg) | [ZIP con Whispera.app](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.5/Whispera_0.3.0-beta.5_aarch64.app.zip) |
-| macOS 13+ · Intel · beta 5 | [DMG](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.5/Whispera_0.3.0-beta.5_x86_64.dmg) | [ZIP con Whispera.app](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.5/Whispera_0.3.0-beta.5_x86_64.app.zip) |
+| macOS 13+ · Apple Silicon · beta 6 | [DMG](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.dmg) | [ZIP con Whispera.app](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.app.zip) |
+| macOS 13+ · Intel · beta 6 | [DMG](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.dmg) | [ZIP con Whispera.app](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.app.zip) |
 
 La beta de macOS usa un canal de actualizaciones separado y todavía no incluye el motor local.
-Consultá [instalación y permisos](docs/MACOS.md) y [las notas de la beta](docs/releases/0.3.0-beta.5.md).
+Consultá [instalación y permisos](docs/MACOS.md) y [las notas de la beta](docs/releases/0.3.0-beta.6.md).
 
 ---
 

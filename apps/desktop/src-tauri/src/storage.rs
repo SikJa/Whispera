@@ -31,6 +31,7 @@ pub struct Settings {
     pub model: String,
     pub language: String,
     pub hotkey: String,
+    #[serde(default = "legacy_indicator_color")]
     pub color: String,
     pub pattern: String,
     pub placement: String,
@@ -44,8 +45,13 @@ pub struct Settings {
     pub metallic_original: bool,
     /// Colour per dictation folder model (see ARTWORKS); a missing entry keeps its original look.
     pub artwork_colors: std::collections::BTreeMap<String, String>,
+    #[serde(default = "legacy_app_theme")]
     pub app_theme: String,
+    #[serde(default)]
     pub app_background: String,
+    #[serde(default)]
+    pub app_background_image: String,
+    pub app_background_dim: u8,
     pub trim_silence: bool,
     pub watchdog: bool,
     pub incremental_transcription: bool,
@@ -55,13 +61,23 @@ pub struct Settings {
     pub transcription_engine: String,
     pub local_model: String,
 }
+const BUNDLED_WALLPAPER: &str = "bundled";
+
+fn legacy_indicator_color() -> String {
+    "#9024DC".into()
+}
+
+fn legacy_app_theme() -> String {
+    "plum".into()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             model: "whisper-large-v3-turbo".into(),
             language: "es".into(),
             hotkey: "Control+Shift+Space".into(),
-            color: "#9024DC".into(),
+            color: "#000000".into(),
             pattern: "wave".into(),
             placement: "right".into(),
             auto_copy: true,
@@ -73,8 +89,10 @@ impl Default for Settings {
             metallic_color: "#ffffff".into(),
             metallic_original: true,
             artwork_colors: Default::default(),
-            app_theme: "plum".into(),
-            app_background: String::new(),
+            app_theme: "graphite".into(),
+            app_background: "#000000".into(),
+            app_background_image: BUNDLED_WALLPAPER.into(),
+            app_background_dim: 74,
             trim_silence: true,
             watchdog: true,
             incremental_transcription: true,
@@ -89,6 +107,13 @@ pub const ARTWORKS: [&str; 3] = ["original", "metallic", "realistic"];
 impl Settings {
     pub fn validate(&self) -> Result<(), String> {
         if !self.app_background.is_empty() && (self.app_background.len()!=7 || !self.app_background.starts_with('#') || !self.app_background[1..].bytes().all(|b|b.is_ascii_hexdigit())) {return Err("Color de fondo inválido".into());}
+        if (!self.app_background_image.is_empty()
+            && self.app_background_image != BUNDLED_WALLPAPER
+            && uuid::Uuid::parse_str(&self.app_background_image).is_err())
+            || !(70..=92).contains(&self.app_background_dim)
+        {
+            return Err("Fondo de imagen inválido".into());
+        }
         if !["plum","graphite","navy","forest","slate","sand"].contains(&self.app_theme.as_str()) {
             return Err("Tema de aplicación no admitido".into());
         }
@@ -401,6 +426,29 @@ mod tests {
     #[test]
     fn defaults_valid() {
         assert!(Settings::default().validate().is_ok());
+    }
+    #[test]
+    fn fresh_appearance_defaults_and_existing_choices_are_distinct() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let mut fresh: Settings = store.get("settings").unwrap();
+        assert_eq!(fresh.app_theme, "graphite");
+        assert_eq!(fresh.app_background, "#000000");
+        assert_eq!(fresh.color, "#000000");
+        assert_eq!(fresh.app_background_image, BUNDLED_WALLPAPER);
+        assert_eq!(fresh.app_background_dim, 74);
+
+        fresh.app_background_image.clear();
+        store.put("settings", &fresh).unwrap();
+        assert!(store.get::<Settings>("settings").unwrap().app_background_image.is_empty());
+
+        let legacy: Settings = serde_json::from_str(r##"{"appTheme":"navy","appBackground":"#abc123"}"##).unwrap();
+        assert_eq!(legacy.app_theme, "navy");
+        assert_eq!(legacy.app_background, "#abc123");
+        assert_eq!(legacy.color, "#9024DC");
+        assert!(legacy.app_background_image.is_empty());
+
+        fresh.app_background_image = "../wallpaper.webp".into();
+        assert!(fresh.validate().is_err());
     }
     #[test]
     fn app_themes_validate_migrate_and_persist_without_resetting_preferences() {

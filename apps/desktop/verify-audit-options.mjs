@@ -1,3 +1,4 @@
+import {chooseOption} from './tests/select-option.mjs';
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import {createServer} from 'vite';
@@ -20,11 +21,11 @@ try{
  });
  await page.goto(process.env.WHISPERA_TEST_URL||`http://127.0.0.1:${server.httpServer.address().port}`,{timeout:90000});
  const saved=async(key,value)=>{await page.waitForFunction(({key,value})=>window.settings[key]===value,{key,value});cases.push({key,value,result:'passed'});};
- for(const model of ['whisper-large-v3-turbo','whisper-large-v3'])for(const lang of ['es','en','pt','auto']){await page.locator('#model').selectOption(model);await page.locator('#language').selectOption(lang);await saved('model',model);await saved('language',lang);}
+ for(const model of ['whisper-large-v3-turbo','whisper-large-v3'])for(const lang of ['es','en','pt','auto']){await page.locator('#model').selectOption(model);await chooseOption(page,page.locator('#language'),lang);await saved('model',model);await saved('language',lang);}
  const flags=[['Copiar al finalizar','autoCopy'],['Pegar al finalizar dictado','autoPaste'],['Transcripcion anticipada','incrementalTranscription'],['Recortar silencios','trimSilence']];
  for(let mask=0;mask<16;mask++)for(const [index,[label,key]] of flags.entries()){const value=!!(mask&(1<<index));const control=page.getByRole('switch',{name:label,exact:true});if((await control.getAttribute('aria-checked')==='true')!==value)await control.click();await saved(key,value);}
  await page.getByRole('button',{name:'Apariencia',exact:true}).click();
- for(const pattern of ['stairs','wave'])for(const placement of ['left','right','top','bottom']){await page.locator('#pattern').selectOption(pattern);await page.locator('#placement').selectOption(placement);await saved('pattern',pattern);await saved('placement',placement);}
+ for(const pattern of ['stairs','wave'])for(const placement of ['left','right','top','bottom']){await page.locator('#pattern').selectOption(pattern);await chooseOption(page,page.locator('#placement'),placement);await saved('pattern',pattern);await saved('placement',placement);}
  for(const scale of [.6,.85,1.25]){await page.locator('#recorder-scale').fill(String(scale));await saved('recorderScale',scale);const pct=await page.locator('#recorder-scale').evaluate(e=>Number(e.style.getPropertyValue('--range-progress').replace('%','')));assert.ok(Math.abs(pct-(scale-.6)/.65*100)<.001);}
  await page.getByRole('button',{name:'Sonidos',exact:true}).click();const themes=await page.locator('#sound-theme option').evaluateAll(xs=>xs.map(x=>x.value));
  for(const theme of themes){const count=await page.evaluate(()=>window.samples.length);await page.locator('#sound-theme').selectOption(theme);await saved('soundTheme',theme);assert.equal(await page.evaluate(()=>window.samples.length),count);for(const cue of ['inicio','fin']){await page.getByRole('button',{name:'Escuchar '+cue,exact:true}).click();await page.waitForFunction(()=>window.samples.at(-1)?.readyState>=2);assert.equal(await page.evaluate(()=>window.samples.at(-1).error),null);assert.ok(await page.evaluate(()=>window.samples.slice(0,-1).every(x=>x.paused)));}}

@@ -1,10 +1,10 @@
 import {useEffect,useState} from 'react';
-import {Minus,Square,Copy,X,PanelLeftClose,PanelLeftOpen} from 'lucide-react';
+import {Minus,Square,Copy,X} from 'lucide-react';
 import {invoke} from '@tauri-apps/api/core';
 import {native} from './client';
 import './window-chrome.css';
 
-export default function WindowChrome({onError,sidebarExpanded,onToggleSidebar}:{onError:(message:string)=>void;sidebarExpanded:boolean;onToggleSidebar:()=>void}) {
+export default function WindowChrome({onError}:{onError:(message:string)=>void}) {
   const [maximized,setMaximized]=useState(false);
   useEffect(()=>{
     if(!native)return;
@@ -20,7 +20,7 @@ export default function WindowChrome({onError,sidebarExpanded,onToggleSidebar}:{
   return <header className="window-chrome" data-tauri-drag-region onDoubleClick={e=>{
     if(!(e.target as HTMLElement).closest('button'))void action('maximize');
   }}>
-    <div className="window-chrome-left" data-tauri-drag-region><button className="sidebar-toggle" aria-label={sidebarExpanded?'Contraer sidebar':'Expandir sidebar'} aria-expanded={sidebarExpanded} onClick={onToggleSidebar}>{sidebarExpanded?<PanelLeftClose size={16}/>:<PanelLeftOpen size={16}/>}</button><span className="window-chrome-caption" data-tauri-drag-region>Configuración</span></div>
+    <div className="window-chrome-left" data-tauri-drag-region><span className="window-chrome-caption" data-tauri-drag-region>Configuración</span></div>
     <div className="window-chrome-controls">
       <button aria-label="Minimizar ventana" title="Minimizar" onClick={()=>void action('minimize')}><Minus size={15}/></button>
       <button aria-label={maximized?'Restaurar ventana':'Maximizar ventana'} title={maximized?'Restaurar':'Maximizar'} onClick={()=>void action('maximize')}>{maximized?<Copy size={13}/>:<Square size={13}/>}</button>

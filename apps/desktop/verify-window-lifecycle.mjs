@@ -9,14 +9,14 @@ vm.runInNewContext(ts.transpileModule(readFileSync(new URL('./vendor/edge-drop/b
 }).outputText,{exports});
 const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
 const rect={x:0,y:0,width:280,height:700};
-function harness() {
+function harness(beforeShow) {
   const calls=[];
   let region,show,fail=false,rects=[rect];
   const panel=exports.libraryWindow(async(command,args)=>{
     calls.push({command,...args});
     if(command==='recorder_region'){if(fail)throw Error('region failed');await region?.promise;}
     if(args.operation==='show')await show?.promise;
-  },()=>rects);
+  },()=>rects,beforeShow);
   return {panel,calls,region:v=>region=v,show:v=>show=v,fail:v=>fail=v,rects:v=>rects=v};
 }
 const closed=harness();await closed.panel.sync();assert.equal(closed.calls.length,0,'hidden DOM must never reopen a closed panel');
@@ -34,4 +34,11 @@ const normal=harness();await normal.panel.open();const count=normal.calls.length
 await normal.panel.close();await normal.panel.sync();assert.equal(normal.calls.at(-1).operation,'hide');
 await normal.panel.open();assert.equal(normal.calls.at(-1).operation,'show');
 normal.rects([]);await normal.panel.sync();assert.equal(normal.calls.at(-1).operation,'hide','empty geometry must not keep an interactive surface');
+const frame=deferred(), warming=harness(()=>frame.promise);
+const first=warming.panel.open(41);
+await warming.panel.open(42);
+assert.equal(warming.calls.some(c=>c.operation==='show'),false,'pending paint keeps the HWND hidden');
+frame.resolve(true);
+await first;
+assert.deepEqual(warming.calls.filter(c=>c.operation==='show').map(c=>[c.generation,c.painted]),[[42,true]],'only the current generation may show');
 console.log('PASS: closed DOM, late region/show, native region failure, explicit reopen and empty hit-region safety. IPC mocked.');

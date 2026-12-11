@@ -53,12 +53,23 @@ export function ScreenOverlay() {
       }
     };
     void(async()=>{
-      for(const promise of [listen('screen-hide',()=>{++resetId;if(imageUrl)URL.revokeObjectURL(imageUrl);imageUrl=undefined;if(alive){setSnapshot(undefined);setStage(undefined);setEditor(undefined);setInitialized(false);}}),listen<'video'|'image'>('screen-reset',e=>void reset(e.payload)),listen<Stage>('screen-stage',e=>{if(alive)setStage(e.payload);}),listen<CaptureContext|null>('screen-editor-reset',e=>{if(alive){setEditor(e.payload??undefined);if(e.payload&&imageUrl){URL.revokeObjectURL(imageUrl);imageUrl=undefined;setSnapshot(undefined);}}})]){
+      for(const promise of [listen('screen-hide',()=>{++resetId;if(imageUrl)URL.revokeObjectURL(imageUrl);imageUrl=undefined;if(alive){setSnapshot(undefined);setStage(undefined);setEditor(undefined);setInitialized(false);}}),listen<'video'|'image'>('screen-reset',e=>void reset(e.payload)),listen<Stage>('screen-stage',e=>{if(alive)setStage(e.payload);}),listen<CaptureContext|null>('screen-editor-reset',e=>{if(alive){setEditor(e.payload??undefined);
+        // A video area chosen in the native selector attaches this window directly as its
+        // frame; a selector reset still loading must not clear it afterwards.
+        if(e.payload){++resetId;setInitialized(true);}
+        if(e.payload&&imageUrl){URL.revokeObjectURL(imageUrl);imageUrl=undefined;setSnapshot(undefined);}}})]){
         const remove=await promise;if(!alive)remove();else off.push(remove);
       }
       // Preloaded windows only register listeners; no hidden rendering/polling loop.
-      if(alive&&(await invoke<Status>('screen_status')).phase==='selecting')
+      const phase=alive?(await invoke<Status>('screen_status')).phase:'';
+      if(alive&&phase==='selecting')
         await reset(await invoke<'video'|'image'>('screen_selection_kind'));
+      else if(alive){
+        // Created while the native selector was open: the frame context may predate our listeners.
+        const context=await invoke<CaptureContext|null>('screen_editor_context');
+        const {getCurrentWindow}=await import('@tauri-apps/api/window');
+        if(alive&&context?.rect&&context.kind==='video'&&context.source_label===getCurrentWindow().label){setEditor(context);setInitialized(true);}
+      }
     })().catch(()=>{});
     return()=>{alive=false;if(imageUrl)URL.revokeObjectURL(imageUrl);off.forEach(remove=>remove());};
   },[]);

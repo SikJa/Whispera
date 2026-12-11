@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { native } from "./client";
+import WhisperaSelect from './WhisperaSelect';
 
 // Devices are re-read on focus so a headset plugged in later appears without reopening.
 export function MicrophoneSelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
@@ -10,10 +11,7 @@ export function MicrophoneSelect({ value, onChange }: { value: string; onChange:
   const missing = Boolean(value) && devices.length > 0 && !devices.includes(value);
   return <div className="form-row">
     <label htmlFor="microphone">Micrófono<span>{missing ? "No está conectado: se usa el predeterminado." : "Se usa al dictar."}</span></label>
-    <select id="microphone" value={value} onFocus={load} onChange={e => onChange(e.target.value)}>
-      <option value="">Predeterminado del sistema</option>
-      {missing && <option value={value}>{value}</option>}
-      {devices.map(device => <option key={device} value={device}>{device}</option>)}
-    </select>
+    <WhisperaSelect id="microphone" label="Micrófono" value={value} onFocus={load} onChange={onChange}
+      options={[{value:'',label:'Predeterminado del sistema'},...(value&&!devices.includes(value)?[{value,label:value}]:[]),...devices.map(device=>({value:device,label:device}))]}/>
   </div>;
 }

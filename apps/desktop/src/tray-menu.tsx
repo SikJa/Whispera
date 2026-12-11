@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Mic, Video, ScanLine, ClipboardList, FileAudio, Settings, RefreshCw, Power, ArrowUpCircle } from "lucide-react";
 import "@fontsource-variable/instrument-sans";
-import { applyAppTheme } from "./app-theme-data";
+import { applyAppTheme, DEFAULT_APP_BACKGROUND, DEFAULT_APP_THEME, restoreAppTheme } from "./app-theme-data";
 import "./tray-menu.css";
 
 type Keys = string[];
@@ -15,7 +15,7 @@ type State = {
 };
 const native = "__TAURI_INTERNALS__" in window;
 const preview: State = {
-  version: "0.2.35", phase: "idle", videoBusy: false, update: null, theme: "plum", background: "",
+  version: "0.2.35", phase: "idle", videoBusy: false, update: null, theme: DEFAULT_APP_THEME, background: DEFAULT_APP_BACKGROUND,
   shortcuts: { recorder: ["Ctrl", "Shift", "Espacio"], video: ["Alt", "X"], capture: ["Alt", "A"], library: ["Alt", "C"] },
 };
 
@@ -55,11 +55,15 @@ function TrayMenu() {
     if (native) void invoke("tray_menu_action", { action }).catch(() => {});
   }, []);
   useEffect(() => {
-    try { applyAppTheme(localStorage.getItem("whispera.app.theme") ?? "plum", localStorage.getItem("whispera.app.background") ?? ""); } catch { applyAppTheme("plum"); }
+    restoreAppTheme();
     void load();
     if (!native) return;
+    let alive = true;
     const off = listen("tray-menu-open", () => { setOpening(n => n + 1); void load(); });
-    return () => { void off.then(stop => stop()); };
+    void off.then(() => {
+      if (alive) return invoke("tray_menu_ready");
+    }).catch(console.error);
+    return () => { alive = false; void off.then(stop => stop()).catch(console.error); };
   }, [load]);
   // The native window hugs the card so nothing transparent catches clicks.
   useLayoutEffect(() => {
@@ -67,7 +71,7 @@ function TrayMenu() {
     const fit = () => void invoke("tray_menu_fit", { height: Math.ceil(element.getBoundingClientRect().height) + 20 }).catch(() => {});
     fit(); const observer = new ResizeObserver(fit); observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [opening]);
   // Each opening takes keyboard focus without highlighting an action; arrows start at the first.
   const shell = useRef<HTMLDivElement>(null);
   useEffect(() => { shell.current?.focus({ preventScroll: true }); }, [opening]);

@@ -91,16 +91,35 @@ pub fn hide_session(app: &tauri::AppHandle, secondary:bool) {
         }
     }
 }
-/// Destroys idle capture editor WebView2 windows to release renderer RAM after capture inactivity.
+/// Releases idle capture editor WebView2 windows after capture inactivity. The main
+/// editor is suspended, not destroyed: recreating both WebViews took about a second
+/// (more on a loaded PC), so the first capture after a pause opened an editor that
+/// could not draw or copy yet. The rare secondary session is still destroyed.
 pub fn destroy_session(app: &tauri::AppHandle, secondary: bool) {
     let scope = if secondary { "image-session" } else { "screen" };
     for base in ["screen-tools", "screen-ink"] {
         if let Some(w) = app.get_webview_window(&session::label(scope, base)) {
             if !w.is_visible().unwrap_or(true) {
-                let _ = w.destroy();
+                if secondary {
+                    let _ = w.destroy();
+                } else {
+                    suspend_window(&w);
+                }
             }
         }
     }
+}
+/// Hidden editor WebView: tell Chromium it is not shown, lower its memory target and
+/// suspend its renderer. `wake_window` undoes it before the next use.
+fn suspend_window(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    let _ = window.with_webview(|webview| unsafe {
+        let _ = webview.controller().SetIsVisible(false);
+    });
+    crate::set_webview_memory_low(window, true, true);
+}
+fn wake_window(window: &tauri::WebviewWindow) {
+    crate::set_webview_visible(window, true);
 }
 pub fn context_for(app:&tauri::AppHandle,scope:&str)->Option<Context> {
     session::editor(app,scope).context.lock().unwrap_or_else(|e|e.into_inner()).clone()
@@ -164,7 +183,14 @@ fn prepare_windows(app: &tauri::AppHandle, scope: &str) -> Result<[tauri::Webvie
     let _gate=editor.windows.lock().map_err(|_|"Herramientas ocupadas")?;
     let ink=window(app,&session::label(scope,"screen-ink"),session::secondary(scope))?;
     let tools=window(app,&session::label(scope,"screen-tools"),true)?;
+    // Resume a WebView suspended by the idle cleanup before any event is sent to it.
+    for w in [&ink,&tools] {wake_window(w);}
     Ok([ink,tools])
+}
+/// Creates the ink and tool windows now (or waits for a running warm-up) without
+/// configuring them, so a caller can do it outside the capture gate.
+pub(crate) fn prepare(app: &tauri::AppHandle, scope: &str) -> Result<(), String> {
+    prepare_windows(app, scope).map(|_| ())
 }
 // Start only once the selector is visible. No extra sessions are created at
 // startup, and a fast selection shares this creation gate instead of racing it.
@@ -698,6 +724,19 @@ pub(crate) fn open_native_rgba(
 ) -> Result<(), String> {
     open_session(app, source_label, None, monitor, scale, rect, region, "image", Some(Vec::new()), Some(raw))
 }
+/// Video area chosen in the native selector: `source` is the (possibly just created)
+/// frame window; the monitor and scale come from the selection, not from the window.
+#[cfg(windows)]
+pub(crate) fn open_video_native(
+    app: &tauri::AppHandle,
+    source: &tauri::WebviewWindow,
+    monitor: Region,
+    scale: f64,
+    rect: Rect,
+    region: Region,
+) -> Result<(), String> {
+    open_session(app, source.label(), Some(source), monitor, scale, rect, region, "video", None, None)
+}
 pub(crate) fn open_with_image(
     app: &tauri::AppHandle,
     source: &tauri::WebviewWindow,
@@ -877,7 +916,8 @@ pub(crate) fn resize_native_rgba(
     *editor.raw_image.lock().map_err(|_| "Editor ocupado")? = Some(raw);
     *editor.region.lock().map_err(|_| "Editor ocupado")? = Some(region);
     *editor.context.lock().map_err(|_| "Editor ocupado")? = Some(ctx.clone());
-    screen::update_native_backdrop(session::secondary(source_label), region);
+    // The native selector has already applied the released rectangle. Posting it
+    // back here could overwrite the preview from a newer drag.
     let ink = app
         .get_webview_window(&session::label(source_label, "screen-ink"))
         .ok_or("Editor no disponible")?;
@@ -939,7 +979,7 @@ pub fn screen_editor_ready(
     if let Ok(mut opening)=session::editor(&app,&id).opening.lock() {
         if let Some((started,shown))=opening.as_mut() {
             if shown.insert(window.label().to_string()) {
-                let _=app.state::<crate::storage::Store>().event(&format!("Captura {}: {} visible en {} ms desde apertura del editor",ctx.kind,window.label(),started.elapsed().as_millis()));
+                let _=app.state::<crate::storage::Store>().event(&format!("Captura {}: {} mostrar solicitado a {} ms desde apertura del editor",ctx.kind,window.label(),started.elapsed().as_millis()));
             }
         }
     }
@@ -1185,10 +1225,11 @@ pub fn screen_editor_action(
                 w.set_focus().map_err(|e| e.to_string())?;
             }
         }
-        // A drawing tool locks the frame: its edge ring lets clicks through so
-        // drawing near the border never grabs a handle. The pointer unlocks it.
+        // A drawing tool locks the frame so drawing near the border never grabs a handle;
+        // the pointer unlocks it. The frame disables its own handles: making the window
+        // click-through adds WS_EX_LAYERED, which turns the WebView2 ring white.
         if let Some(selector) = app.get_webview_window(&ctx.source_label) {
-            selector.set_ignore_cursor_events(tool != "pointer")
+            session::emit_window(&selector, "screen-frame-locked", tool != "pointer")
                 .map_err(|e| e.to_string())?;
         }
         raise_controls(&app);

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {spawnSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
 import {restoreCaptureHistory} from './tests/native-history.mjs';
@@ -16,6 +16,50 @@ const browser=await chromium.connectOverCDP('http://127.0.0.1:9223'),context=bro
 const invoke=(page,command,args={})=>page.evaluate(([command,args])=>window.__TAURI_INTERNALS__.invoke(command,args),[command,args]);
 async function waitNative(check,description){for(let i=0;i<150;i++){if(await check())return;await new Promise(r=>setTimeout(r,100));}throw Error(`Native timeout: ${description}`);}
 async function findWindow(label){for(let tries=0;tries<100;tries++){for(const page of context.pages()){try{if(await page.evaluate(()=>window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label)===label)return page;}catch{}}await new Promise(r=>setTimeout(r,100));}throw Error(`Window ${label} did not open`);}
+function nativeSelectorMouse(action, ...points) {
+  const coords=points.map(Math.round);
+  assert.ok(coords.every(Number.isSafeInteger));
+  const script=`
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class WhisperaTestMouse {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point {
+        public int X, Y;
+        public Point(int x, int y) { X=x; Y=y; }
+    }
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPhysicalPoint(Point p);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+    [DllImport("user32.dll")] private static extern bool SetPhysicalCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    public static void Position(int x, int y) {
+        if(!SetPhysicalCursorPos(x,y)) throw new InvalidOperationException("Could not position test pointer.");
+    }
+    public static void Select(int x, int y, int right, int bottom) {
+        var start=WindowFromPhysicalPoint(new Point(x,y));
+        var end=WindowFromPhysicalPoint(new Point(right,bottom));
+        var name=new StringBuilder(128);
+        GetClassName(start,name,name.Capacity);
+        if(start==IntPtr.Zero || start!=end || start!=GetForegroundWindow() || name.ToString()!="WhisperaNativeFreezeSelect")
+            throw new InvalidOperationException("Expected the focused native selector over the fixture.");
+        Position(x,y);
+        mouse_event(2,0,0,0,UIntPtr.Zero);
+        try {
+            if(!SetPhysicalCursorPos(right,bottom)) throw new InvalidOperationException("Could not drag test pointer.");
+            System.Threading.Thread.Sleep(40);
+        } finally {
+            mouse_event(4,0,0,0,UIntPtr.Zero);
+        }
+    }
+}
+'@
+[WhisperaTestMouse]::${action}(${coords.join(',')})
+`;
+  execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,timeout:10000,stdio:'pipe'});
+}
 const main=await findWindow('main');
 const files=[];
 const previousPreferences=await invoke(main,'screen_preferences');
@@ -38,22 +82,21 @@ try{
   await main.evaluate(()=>new Promise(requestAnimationFrame).then(()=>new Promise(requestAnimationFrame)));
   const position=await invoke(main,'plugin:window|inner_position',{label:'main'});
   async function select(kind){
+    const x=position.x+80*pattern.scale,y=position.y+80*pattern.scale;
+    // Windows focuses the selector on the monitor under the pointer at launch.
+    nativeSelectorMouse('Position',x,y);
     await invoke(main,kind==='image'?'screen_select_image':'screen_select');
-    const overlay=await findWindow('screen-select-0');await overlay.locator('.screen-selection').waitFor({timeout:10000});
-    await waitNative(async()=>await invoke(overlay,'plugin:window|is_visible',{label:'screen-select-0'})&&await invoke(overlay,'plugin:window|is_focused',{label:'screen-select-0'}),'selector ready');
-    const origin=await invoke(overlay,'plugin:window|inner_position',{label:'screen-select-0'});
-    const scale=await invoke(overlay,'plugin:window|scale_factor',{label:'screen-select-0'});
-    const x=(position.x+80*pattern.scale-origin.x)/scale,y=(position.y+80*pattern.scale-origin.y)/scale;
-    await overlay.mouse.move(x,y);await overlay.mouse.down();await overlay.mouse.move(x+pattern.width*pattern.scale/scale,y+pattern.height*pattern.scale/scale);await overlay.mouse.up();
-    return overlay;
+    nativeSelectorMouse('Select',x,y,x+pattern.width*pattern.scale,y+pattern.height*pattern.scale);
   }
-  let overlay=await select('video');
+  await select('video');
   await waitNative(async()=> (await invoke(main,'screen_status')).phase==='recording','recording');
   await waitNative(async()=> (await invoke(main,'screen_editor_context'))?.kind==='video','video editor');
   const videoContext=await invoke(main,'screen_editor_context');
+  const frame=await findWindow(videoContext.source_label);
   const ink=await findWindow('screen-ink'),tools=await findWindow('screen-tools');
+  await ink.evaluate(()=>{window.whisperaFixtureDocument=true;});
   await ink.locator(`.screen-ink[data-session="${videoContext.id}"]`).waitFor();
-  await tools.locator(`.capture-toolbar[data-session="${videoContext.id}"]`).waitFor();
+  await tools.locator(`.arch-dock[data-session="${videoContext.id}"]`).waitFor();
   // CDP input does not activate an unfocused native WebView2 host window.
   // Activate the real control in its DOM; native handling then focuses the ink host.
   await tools.getByLabel('Flecha',{exact:true}).waitFor();await tools.getByLabel('Flecha',{exact:true}).evaluate(el=>el.click());
@@ -62,8 +105,7 @@ try{
   await waitNative(async()=> (await invoke(main,'screen_editor_feedback_get')).count===1,'arrow committed');
   const inkColor=(await invoke(main,'screen_editor_feedback_get')).color;
   await new Promise(r=>setTimeout(r,700));
-  assert.equal(await overlay.evaluate(()=>performance.getEntriesByType('navigation').length),1);
-  assert.ok(overlay.url().endsWith('view=screen-select'),'native overlay did not navigate when recording began');
+  assert.ok(frame.url().endsWith('view=screen-select'),'the attached video frame uses the selector document');
   await invoke(main,'screen_stop');
   const video=await invoke(main,'screen_status');assert.ok(video.path&&video.copied,JSON.stringify(video));files.push(video.path);
   const encoder=path.resolve('node_modules/ffmpeg-static/ffmpeg.exe');
@@ -76,20 +118,20 @@ try{
   const arrowOffset=(Math.round(30*pattern.scale)*pixels.width+Math.round(30*pattern.scale))*4;
   const expectedInk=[1,3,5].map(i=>parseInt(inkColor.slice(i,i+2),16));
   assert.ok(expectedInk.reduce((error,c,i)=>error+Math.abs(c-pixels.data[arrowOffset+i]),0)<65,'annotation retains its chosen color in the native MP4');
-  overlay=await select('image');
+  await select('image');
   await waitNative(async()=> (await invoke(main,'screen_editor_context'))?.kind==='image','image editor');
   const imageContext=await invoke(main,'screen_editor_context');
   await ink.locator(`.screen-ink[data-session="${imageContext.id}"]`).waitFor();
-  await tools.locator(`.capture-toolbar[data-session="${imageContext.id}"]`).waitFor();
+  await tools.locator(`.arch-dock[data-session="${imageContext.id}"]`).waitFor();
   assert.equal(await ink.locator('.screen-image-frame').evaluate(e=>getComputedStyle(e).borderColor),'rgb(255, 255, 255)','image editor keeps its white frame above the opaque canvas');
-  await ink.getByLabel('Editar captura').waitFor({timeout:15000});await (await findWindow('screen-hud')).getByRole('button',{name:'Copiar',exact:true}).evaluate(el=>el.click());
+  await ink.getByLabel('Editar captura').waitFor({timeout:15000});await tools.getByRole('button',{name:'Copiar',exact:true}).evaluate(el=>el.click());
   await waitNative(async()=> (await invoke(main,'screen_status')).phase==='idle','image copied');
   const recents=await invoke(main,'screen_recent');const image=recents.find(e=>e.kind==='image');assert.ok(image);files.push(image.path);
   const png=PNG.sync.read(fs.readFileSync(image.path));assert.equal(png.width,reference.width);assert.equal(png.height,reference.height);
   let imageError=0;for(let i=0;i<png.data.length;i+=4)for(let c=0;c<3;c++)imageError+=Math.abs(png.data[i+c]-reference.data[i+c]);
   const imageMae=imageError/(png.width*png.height*3);assert.ok(imageMae<1,`PNG differs from source: ${imageMae}`);
-  assert.equal(await overlay.evaluate(()=>performance.getEntriesByType('navigation').length),1,'repeated capture reuses the native document');
-  console.log(JSON.stringify({passed:true,png:[png.width,png.height],pngMeanRgbError:imageMae,video:[pixels.width,pixels.height],videoMeanRgbError:mae,videoCopied:video.copied,annotationsInVideo:true,overlayNavigationCount:1}));
+  assert.equal(await ink.evaluate(()=>window.whisperaFixtureDocument),true,'repeated capture reuses the ink document');
+  console.log(JSON.stringify({passed:true,png:[png.width,png.height],pngMeanRgbError:imageMae,video:[pixels.width,pixels.height],videoMeanRgbError:mae,videoCopied:video.copied,annotationsInVideo:true,inkDocumentReused:true}));
 }catch(error){
   for(const p of context.pages()){
     const label=await p.evaluate(()=>window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label).catch(()=>null);

@@ -432,7 +432,7 @@ export const useStore = create<AppState>((set, get) => ({
         const a: any = it.data, b: any = next.data
         if (a === b) return true
         if (!a || !b || a.kind !== b.kind) return false
-        if (a.text !== b.text || a.imageId !== b.imageId || a.preview !== b.preview) return false
+        if (a.text !== b.text || a.imageId !== b.imageId || a.preview !== b.preview || a.thumb !== b.thumb) return false
         const aPaths: string[] | undefined = a.paths, bPaths: string[] | undefined = b.paths
         if ((aPaths?.length ?? 0) !== (bPaths?.length ?? 0)) return false
         if (aPaths && bPaths) {
@@ -442,7 +442,7 @@ export const useStore = create<AppState>((set, get) => ({
         if ((aImgs?.length ?? 0) !== (bImgs?.length ?? 0)) return false
         if (aImgs && bImgs) {
           for (let j = 0; j < aImgs.length; j++) {
-            if (aImgs[j]?.imageId !== bImgs[j]?.imageId || aImgs[j]?.preview !== bImgs[j]?.preview) return false
+            if (aImgs[j]?.imageId !== bImgs[j]?.imageId || aImgs[j]?.preview !== bImgs[j]?.preview || aImgs[j]?.thumb !== bImgs[j]?.thumb) return false
           }
         }
         const aEntries: any[] | undefined = a.entries, bEntries: any[] | undefined = b.entries

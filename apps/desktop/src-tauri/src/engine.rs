@@ -14,13 +14,25 @@ use std::{
 use tauri::{Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
+struct QueuedTake {
+    pressed: std::time::Instant,
+    target: Option<crate::paste::Target>,
+}
+
+enum PasteTarget {
+    Capturing(std::thread::JoinHandle<Option<crate::paste::Target>>),
+    Captured(crate::paste::Target),
+}
+
 pub struct Engine {
     pub recorder: Recorder,
     pub gate: Arc<Mutex<()>>,
     pub processing: AtomicBool,
+    // Accessed under gate, together with the recording phase and processing flag.
+    queued_start: Mutex<Option<QueuedTake>>,
     pub mute_journal: PathBuf,
-    pub paste_target: Mutex<Option<crate::paste::Target>>,
-    paste_target_pending: Mutex<Option<std::thread::JoinHandle<Option<crate::paste::Target>>>>,
+    paste_target_pending: Mutex<Option<PasteTarget>>,
+    paste_focus_gate: Mutex<()>,
     pub live: Mutex<std::collections::HashMap<String, crate::incremental::Live>>,
     closed: Arc<AtomicBool>,
 }
@@ -111,13 +123,48 @@ impl Engine {
             recorder,
             gate,
             processing: AtomicBool::new(false),
+            queued_start: Mutex::new(None),
             mute_journal,
-            paste_target: Mutex::new(None),
             paste_target_pending: Mutex::new(None),
+            paste_focus_gate: Mutex::new(()),
             live: Mutex::new(std::collections::HashMap::new()),
             closed,
         })
     }
+    fn queue_take(
+        &self,
+        pressed: std::time::Instant,
+        capture: impl FnOnce() -> Option<crate::paste::Target>,
+    ) -> Result<(), String> {
+        let mut queued = self.queued_start.lock().map_err(|_| "Cola ocupada")?;
+        queued.get_or_insert_with(|| QueuedTake { pressed, target: capture() });
+        Ok(())
+    }
+
+    fn finish_processing(&self, session: &str, start: impl FnOnce(&RecordingState, QueuedTake)) {
+        let _gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.recorder.snapshot();
+        if state.session != session || !self.processing.load(Ordering::SeqCst) {
+            return;
+        }
+        if state.phase == "processing" {
+            // The worker exited unexpectedly. A later shortcut must still work.
+            self.recorder.change(|state| {
+                state.phase = "error".into();
+                state.progress.clear();
+                state.error = "La transcripcion se interrumpio. El audio sigue guardado.".into();
+            });
+            state = self.recorder.snapshot();
+        }
+        let queued = self.queued_start.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.processing.store(false, Ordering::SeqCst);
+        if matches!(state.phase.as_str(), "done" | "error") {
+            if let Some(queued) = queued {
+                start(&state, queued);
+            }
+        }
+    }
+
     pub fn restore(&self) {
         match system_audio::restore(&self.mute_journal) {
             Ok(()) => self.recorder.change(|s| s.muted = false),
@@ -154,6 +201,14 @@ pub async fn recording_action(action: String, app: tauri::AppHandle) -> Result<(
 /// Decides start vs stop inside `engine.gate` so a second keypress while the
 /// microphone is opening stops the take instead of failing with "Ya estas grabando".
 /// Returns `Ok(true)` only when a new recording was started.
+/// When the shortcut last stopped a take: a second press this soon is a double tap, not a new take.
+static LAST_STOP: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+const DOUBLE_TAP: std::time::Duration = std::time::Duration::from_millis(400);
+
+fn queue_start_while_processing(last_stop: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last_stop.is_none_or(|at| now.duration_since(at) >= DOUBLE_TAP)
+}
+
 pub fn toggle_dictation(app: &tauri::AppHandle) -> Result<bool, String> {
     let pressed = std::time::Instant::now();
     let _updating = crate::updates::work(app)?;
@@ -166,6 +221,14 @@ pub fn toggle_dictation(app: &tauri::AppHandle) -> Result<bool, String> {
     let _guard = engine.gate.lock().map_err(|_| "El motor esta ocupado")?;
     let state = engine.recorder.snapshot();
     if state.phase == "processing" || engine.processing.load(Ordering::SeqCst) {
+        let last_stop = *LAST_STOP.lock().unwrap_or_else(|e| e.into_inner());
+        if queue_start_while_processing(last_stop, pressed) {
+            // An in-progress restoration can expose a transient field.
+            // Without a stable target, the next take stays copy-only.
+            engine.queue_take(pressed, || {
+                engine.paste_focus_gate.try_lock().ok().and_then(|_focus| crate::paste::capture())
+            })?;
+        }
         return Ok(false);
     }
     let action = if ["recording", "paused"].contains(&state.phase.as_str()) {
@@ -173,9 +236,12 @@ pub fn toggle_dictation(app: &tauri::AppHandle) -> Result<bool, String> {
     } else {
         "start"
     };
+    if action == "stop" {
+        *LAST_STOP.lock().unwrap_or_else(|e| e.into_inner()) = Some(pressed);
+    }
     let target_handle = target_handle
         .or_else(|| (action == "start").then(|| std::thread::spawn(crate::paste::capture)));
-    control_locked(app, &engine, &state, action, pressed, target_handle)?;
+    control_locked(app, &engine, &state, action, pressed, target_handle.map(PasteTarget::Capturing))?;
     Ok(action == "start")
 }
 pub fn control(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
@@ -189,7 +255,7 @@ pub fn control(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
     if engine.processing.load(Ordering::SeqCst) {
         return Err("La transcripcion sigue en curso".into());
     }
-    control_locked(app, &engine, &state, action, pressed, target_handle)
+    control_locked(app, &engine, &state, action, pressed, target_handle.map(PasteTarget::Capturing))
 }
 fn control_locked(
     app: &tauri::AppHandle,
@@ -197,7 +263,7 @@ fn control_locked(
     state: &RecordingState,
     action: &str,
     pressed: std::time::Instant,
-    target_handle: Option<std::thread::JoinHandle<Option<crate::paste::Target>>>,
+    target: Option<PasteTarget>,
 ) -> Result<(), String> {
     match action {
         "start" => {
@@ -285,11 +351,7 @@ fn control_locked(
             }
             // Keep target capture running in the background and join it lazily at paste
             // time so UIA/AX queries add zero latency to dictation start.
-            *engine.paste_target.lock().map_err(|_| "Destino ocupado")? = None;
-            *engine
-                .paste_target_pending
-                .lock()
-                .map_err(|_| "Destino ocupado")? = target_handle;
+            *engine.paste_target_pending.lock().map_err(|_| "Destino ocupado")? = target;
             crate::sounds::play(&settings, false);
         }
         "pause" => {
@@ -337,7 +399,6 @@ fn control_locked(
             if action == "stop" {
                 schedule(app.clone(), &engine, id, true)?;
             } else {
-                *engine.paste_target.lock().map_err(|_| "Destino ocupado")? = None;
                 *engine
                     .paste_target_pending
                     .lock()
@@ -360,6 +421,9 @@ fn control_locked(
     Ok(())
 }
 fn hide_recorder(app: &tauri::AppHandle) {
+    if take_active(app) {
+        return;
+    }
     if let Some(window) = app.get_webview_window("recorder") {
         let _ = crate::floating_window::hide_passive(&window);
         crate::set_webview_visible(&window, false);
@@ -372,7 +436,14 @@ fn hide_recorder(app: &tauri::AppHandle) {
 fn hide_recorder_async(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("recorder") {
         let window_copy = window.clone();
+        let app_copy = app.clone();
         let _ = window.run_on_main_thread(move || {
+            // Decided here, at the last moment: a take that started after this hide was
+            // requested (a queued start, or a shortcut pressed right as the previous take
+            // finished) must keep its recorder on screen.
+            if take_active(&app_copy) {
+                return;
+            }
             if let Ok(raw) = window_copy.hwnd() {
                 use windows::Win32::{
                     Foundation::HWND,
@@ -405,13 +476,19 @@ fn hide_recorder_async(app: &tauri::AppHandle) {
                 }
             }
             let _ = window_copy.hide();
+            crate::set_webview_visible(&window_copy, false);
         });
-        crate::set_webview_visible(&window, false);
     }
 }
 #[cfg(not(target_os = "windows"))]
 fn hide_recorder_async(app: &tauri::AppHandle) {
     hide_recorder(app);
+}
+/// A take is recording or paused: its recorder must stay on screen.
+pub(crate) fn take_active(app: &tauri::AppHandle) -> bool {
+    app.try_state::<Engine>().is_some_and(|engine| {
+        ["recording", "paused"].contains(&engine.recorder.snapshot().phase.as_str())
+    })
 }
 fn hide_after_completion(live_dictation: bool, state: &RecordingState) -> bool {
     live_dictation && state.phase == "done" && state.error.is_empty()
@@ -486,17 +563,10 @@ fn schedule(
         return Err("Ya hay una transcripcion en curso".into());
     }
     let audio_seconds = engine.recorder.snapshot().seconds;
-    let (stored_target, pending_target) = if live_dictation {
-        (
-            engine.paste_target.lock().ok().and_then(|mut p| p.take()),
-            engine
-                .paste_target_pending
-                .lock()
-                .ok()
-                .and_then(|mut p| p.take()),
-        )
+    let pending_target = if live_dictation {
+        engine.paste_target_pending.lock().ok().and_then(|mut p| p.take())
     } else {
-        (None, None)
+        None
     };
     engine.recorder.change(|s| {
         s.phase = "processing".into();
@@ -508,7 +578,7 @@ fn schedule(
     tauri::async_runtime::spawn(async move {
         // Cleared on every exit, a panic included: a flag left set would refuse
         // every later dictation until Whispera restarts.
-        let processing = Processing(app.clone());
+        let processing = Processing { app: app.clone(), session: id.clone() };
         let processing_started = std::time::Instant::now();
         let result = transcribe(&app, &id).await;
         crate::trace::mark("texto listo");
@@ -529,10 +599,12 @@ fn schedule(
                     hide_recorder_async(&app);
                     let app_copy = app.clone();
                     let value = text.clone();
-                    let pasted = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+                    // Err((message, copied)): `copied` means the text is safely on the clipboard.
+                    let pasted = tauri::async_runtime::spawn_blocking(move || -> Result<(), (String, bool)> {
                         // Resolve target capture lazily right before pasting.
-                        let target = stored_target.or_else(|| {
-                            pending_target.and_then(|handle| handle.join().ok()).flatten()
+                        let target = pending_target.and_then(|target| match target {
+                            PasteTarget::Capturing(handle) => handle.join().ok().flatten(),
+                            PasteTarget::Captured(target) => Some(target),
                         });
                         // The clipboard history reads this text once the paste is done.
                         crate::library::hold_collection(std::time::Duration::from_secs(3));
@@ -546,16 +618,24 @@ fn schedule(
                             }
                             if attempt < 2 { std::thread::sleep(std::time::Duration::from_millis(20)); }
                         }
-                        if !copied { return Err("No se pudo verificar el portapapeles. El texto esta guardado.".into()); }
+                        if !copied { return Err(("No se pudo verificar el portapapeles. El texto esta guardado.".into(), false)); }
                         match target {
-                            Some(target) => crate::paste::restore_and_paste_text(target, &value),
-                            None => {
-                                let _ = app_copy.state::<Store>().event("Texto copiado al portapapeles (sin campo de destino externo al iniciar)");
+                            Some(target) => {
+                                let engine = app_copy.state::<Engine>();
+                                let _focus = engine.paste_focus_gate.lock().map_err(|_| ("Destino ocupado. El texto sigue copiado.".to_string(), true))?;
+                                crate::paste::restore_and_paste_text(target, &value).map_err(|e| (e, true))?;
+                                crate::trace::mark("evento de pegado enviado");
                                 Ok(())
                             }
+                            None => Err(("Texto copiado al portapapeles (sin campo de destino al iniciar)".into(), true)),
                         }
-                    }).await.map_err(|e| e.to_string()).and_then(|r| r);
-                    if let Err(e) = pasted {
+                    }).await.map_err(|e| (e.to_string(), false)).and_then(|r| r);
+                    // With nowhere to paste, the text simply stays on the clipboard and the
+                    // recorder closes as usual: it only reopens when even copying failed.
+                    if let Err((e, true)) = &pasted {
+                        let _ = app.state::<Store>().event(e);
+                    }
+                    if let Err((e, false)) = pasted {
                         let _ = app.state::<Store>().event(&e);
                         engine.recorder.change(|s| s.error = e);
                         if let Some(window) = app.get_webview_window("recorder") {
@@ -565,7 +645,6 @@ fn schedule(
                         }
                     }
                 }
-                if pasting { crate::trace::mark("pegado"); }
                 let pasted_ms = processing_started.elapsed().as_millis().saturating_sub(text_ready_ms);
                 // A take with no speech (pressed by mistake) keeps the previous
                 // transcription as "the last one": nothing is copied or replaced.
@@ -580,8 +659,7 @@ fn schedule(
                 });
                 let should_hide = hide_after_completion(live_dictation, &engine.recorder.snapshot());
                 let stages = crate::trace::finish();
-                // "done" and a free engine go together: a shortcut pressed between
-                // them would be refused as still transcribing.
+                // Hand off a queued take before awaiting the disk writes.
                 drop(processing);
                 if should_hide {
                     let artwork = app.state::<Store>().get::<Settings>("settings").map(|s| s.dictation_artwork).unwrap_or_default();
@@ -627,10 +705,30 @@ fn schedule(
     });
     Ok(())
 }
-struct Processing(tauri::AppHandle);
+struct Processing {
+    app: tauri::AppHandle,
+    session: String,
+}
 impl Drop for Processing {
     fn drop(&mut self) {
-        self.0.state::<Engine>().processing.store(false, Ordering::SeqCst);
+        let app = self.app.clone();
+        let session = self.session.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let engine = app.state::<Engine>();
+            let mut show = false;
+            engine.finish_processing(&session, |state, queued| {
+                let result = crate::updates::work(&app).and_then(|_work| {
+                    control_locked(&app, &engine, state, "start", queued.pressed, queued.target.map(PasteTarget::Captured))
+                });
+                if let Err(error) = result {
+                    engine.recorder.change(|s| s.error = error);
+                }
+                show = true;
+            });
+            if show {
+                let _ = crate::show_recorder(app.clone());
+            }
+        });
     }
 }
 /// Gives the destination a moment to read the pasted text before the clipboard
@@ -813,6 +911,79 @@ mod tests {
         assert_eq!(completion_hide_delay("metallic"), None);
         assert_eq!(completion_hide_delay(""), None);
     }
+    #[test]
+    fn shortcut_during_transcription_queues_a_take_but_ignores_double_taps() {
+        let now = std::time::Instant::now();
+        // Never stopped by the shortcut (button, cancel): queue.
+        assert!(queue_start_while_processing(None, now));
+        // Pressed again right after stopping: a double tap, not a new take.
+        assert!(!queue_start_while_processing(Some(now - std::time::Duration::from_millis(150)), now));
+        // Pressed while the previous take is still transcribing: start it when it ends.
+        assert!(queue_start_while_processing(Some(now - std::time::Duration::from_millis(900)), now));
+    }
+    #[test]
+    fn queued_take_is_consumed_by_its_session_before_a_concurrent_shortcut() {
+        let root = std::env::temp_dir().join(format!("whispera-queued-take-{}", uuid::Uuid::new_v4()));
+        let engine = Engine::new(root.clone()).unwrap();
+        engine.processing.store(true, Ordering::SeqCst);
+        engine.recorder.change(|s| {
+            s.session = "finishing".into();
+            s.phase = "done".into();
+        });
+        let pressed = std::time::Instant::now();
+        #[cfg(windows)]
+        let target = Some(crate::paste::Target::fixture(2));
+        #[cfg(not(windows))]
+        let target = None;
+        let (enter, entered) = std::sync::mpsc::channel();
+        let (ready, queued) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                enter.send(()).unwrap();
+                let _gate = engine.gate.lock().unwrap();
+                assert!(engine.processing.load(Ordering::SeqCst));
+                engine.queue_take(pressed, || target).unwrap();
+                engine.queue_take(pressed, || panic!("a repeat replaced the original target")).unwrap();
+                ready.send(()).unwrap();
+            });
+            entered.recv().unwrap();
+            queued.recv().unwrap();
+            engine.finish_processing("older", |_, _| panic!("old completion consumed the queued take"));
+            assert!(engine.queued_start.lock().unwrap().is_some());
+
+            let (attempt, attempting) = std::sync::mpsc::channel();
+            let (start_race, race) = std::sync::mpsc::channel();
+            let engine_ref = &engine;
+            let shortcut = scope.spawn(move || {
+                race.recv().unwrap();
+                let blocked = engine_ref.gate.try_lock().is_err();
+                attempt.send(blocked).unwrap();
+                let _gate = engine_ref.gate.lock().unwrap();
+                engine_ref.recorder.snapshot().session
+            });
+            engine.finish_processing("finishing", |state, queued| {
+                assert_eq!(state.session, "finishing");
+                assert_eq!(queued.pressed, pressed);
+                #[cfg(windows)]
+                assert_eq!(queued.target, target);
+                #[cfg(not(windows))]
+                assert!(queued.target.is_none());
+                start_race.send(()).unwrap();
+                assert!(attempting.recv().unwrap());
+                engine.recorder.change(|s| {
+                    s.session = "next".into();
+                    s.phase = "recording".into();
+                });
+            });
+            assert_eq!(shortcut.join().unwrap(), "next");
+        });
+        assert!(!engine.processing.load(Ordering::SeqCst));
+        assert!(engine.queued_start.lock().unwrap().is_none());
+        engine.finish_processing("finishing", |_, _| panic!("queued take ran twice"));
+        drop(engine);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn completed_dictation_hides_but_processing_and_errors_stay_visible() {
         let mut state = RecordingState {

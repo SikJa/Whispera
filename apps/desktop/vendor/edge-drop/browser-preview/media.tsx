@@ -13,7 +13,7 @@ const invoke = (name:string,args:any={}) => native?.invoke(name,args) ?? Promise
 const params = new URLSearchParams(location.search);
 const mode = 'canvas';
 const id = params.get('id') || '';
-const asset = (path:string) => native ? native.convertFileSrc(path,'asset') : path;
+const asset = (path:string) => native ? native.convertFileSrc(path,'whispera-image') : path;
 const filePaths = (data:any):string[] => data.kind === 'image' ? [data.imageId] : data.kind === 'image-collection' ? data.images.map((i:any) => i.imageId) : data.paths || [];
 const imagePaths = (data:any) => filePaths(data).filter(p => /\.(png|jpg|jpeg|webp)$/i.test(p));
 const gradientSwatches=backgrounds.map(p=>({...p,src:gradientBitmap(p.id,72,56).toDataURL()}));

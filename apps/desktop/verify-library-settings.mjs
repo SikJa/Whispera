@@ -1,3 +1,4 @@
+import {chooseOption} from './tests/select-option.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
@@ -46,7 +47,7 @@ try{
  const page=await browser.newPage({viewport:{width:1100,height:800}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await silencePage(page);
  await page.addInitScript({content:`(${installNativeMock.toString()})({});(${installLibraryMock.toString()})();`});
- await page.goto(process.env.LIBRARY_TEST_URL||`http://127.0.0.1:${server.address().port}/`);
+ await page.goto(process.env.LIBRARY_TEST_URL||process.env.WHISPERA_TEST_URL||`http://127.0.0.1:${server.address().port}/`);
  await page.getByRole('button',{name:'Portapapeles',exact:true}).click();
  await page.locator('[data-library-id="text"]').waitFor();
  assert.equal(await page.getByRole('tab',{name:'Biblioteca',exact:true}).getAttribute('aria-selected'),'true');
@@ -97,11 +98,10 @@ try{
  await page.getByRole('tab',{name:'Biblioteca',exact:true}).click();
  await page.getByRole('tab',{name:'Configuración',exact:true}).click();
  assert.equal(await page.locator('#library-limit').inputValue(),'120','Unsaved settings survive tab switches');
- await page.locator('#library-retention').selectOption('0');
+ await chooseOption(page,page.locator('#library-retention'),'0');
  assert.equal(await page.locator('#library-captureGlobal').getAttribute('aria-checked'),'true');
 
- await page.waitForFunction(()=>window.libraryPreferences.historyLimit===120);
- assert.equal(await page.evaluate(()=>window.libraryPreferences.autoDeleteHours),0);
+ await page.waitForFunction(()=>window.libraryPreferences.historyLimit===120&&window.libraryPreferences.autoDeleteHours===0);
  assert.equal(await page.evaluate(()=>window.libraryPreferences.transcribeVideo),true);
  await page.getByRole('button',{name:'Elegir color',exact:true}).click();
  await page.getByRole('button',{name:'Morado',exact:true}).click();

@@ -107,6 +107,7 @@ function Ink({ context }: { context: Context }) {
     return () => cancelAnimationFrame(id);
   }, [text?.point.x, text?.point.y]);
   const shown = useRef(false), exporting = useRef(false);
+  const earlyExport = useRef<'copy' | 'save' | undefined>(undefined);
   // A copy/save asked for while the frozen image still loads runs once it is ready, instead of
   // being dropped (the first Ctrl+C after a capture often arrived before the image did).
   const pendingExport = useRef<'copy' | 'save' | undefined>(undefined);
@@ -149,6 +150,9 @@ function Ink({ context }: { context: Context }) {
     const b=bounds(mark);if(b.width<2||b.height<2){draft.current=null;schedule();return;}
     working.current=true;setBusy(true);
     try{
+      // A still image blurs its frozen pixels, never the live desktop: wait for them to load.
+      for(let waited=0;context.kind==='image'&&!background.current&&live.current&&waited<5000;waited+=16)await new Promise(r=>setTimeout(r,16));
+      if(context.kind==='image'&&!background.current)throw new Error('La imagen todavía se está cargando. Volvé a intentar.');
       if(context.kind==='image'&&background.current)mark.bitmap=blurredTile(background.current,b.width,b.height,context.scale,fullBackground.current&&context.rect?{...b,x:b.x+context.rect.x,y:b.y+context.rect.y}:b);
       else{
         const bytes=await invoke<number[]>('screen_editor_sample',{id:context.id,rect:b});
@@ -161,12 +165,16 @@ function Ink({ context }: { context: Context }) {
   };
   const exportImage = async (action: 'copy' | 'save') => {
     if (context.kind !== 'image' || exporting.current) return;
-    if (working.current || !background.current) { pendingExport.current = action; return; }
+    // While the background still loads, Ctrl+C and Copiar pressed together are one request.
+    if (!background.current && earlyExport.current === action) return;
+    // Without marks Rust exports its own crop, so the background is not needed.
+    if (working.current || (!background.current && history.current.present.length)) { pendingExport.current = action; return; }
     exporting.current = true; working.current = true; setBusy(true); setError(''); selected.current = undefined; draw();
     try {
       // The native editor already owns the exact frozen crop. Without marks,
       // avoid another canvas PNG encode and a potentially huge JSON byte array.
       if (!history.current.present.length) {
+        if (!background.current) earlyExport.current = action;
         await invoke('screen_image_export', { id: context.id, action, bytes: [] });
         return;
       }
@@ -179,7 +187,7 @@ function Ink({ context }: { context: Context }) {
       await invoke('screen_image_export_binary', await blob.arrayBuffer(), {headers:{
         'x-whispera-session':context.id, 'x-whispera-action':action,
       }});
-    } catch (e) { if (live.current) setError(String(e)); }
+    } catch (e) { earlyExport.current = undefined; if (live.current) setError(String(e)); }
     finally { exporting.current = false; working.current = false; if (live.current) setBusy(false); }
   };
   actions.current = a => {
@@ -248,19 +256,29 @@ function Ink({ context }: { context: Context }) {
       }
       return()=>{alive=false;};
     }
-    if(context.kind==='image')void(async()=>{
-      working.current=true;setBusy(true);setError('');
+    if(context.kind==='image'){
+      setError('');
       const full=!!context.rect;
-      const bytes=await invoke<ArrayBuffer|number[]>(full?'screen_editor_background':'screen_editor_image',{id:context.id});
-      if(!alive)return;
-      const data=bytes instanceof ArrayBuffer?bytes:new Uint8Array(bytes);
-      url=URL.createObjectURL(new Blob([data],{type:full?frozenImageType(data):'image/png'}));
-      const image=new Image();image.src=url;await image.decode();
-      if(!alive)return;background.current=image;fullBackground.current=full;draw();
+      // The frozen desktop under this window already shows the exact crop, so the editor is
+      // shown and usable at once. The background (a whole-monitor image) loads behind it:
+      // it is only needed for blur and for copying an image that has marks.
       // Re-cropping an already visible editor must not steal focus from its controls.
-      if(!shown.current){await showWhenReady('screen_editor_ready',{id:context.id},()=>alive);if(alive)shown.current=true;}
-    })().catch(e=>{if(alive)setError(String(e));}).finally(()=>{if(alive){working.current=false;setBusy(false);}});
-    return()=>{alive=false;if(url)URL.revokeObjectURL(url);};
+      if(!shown.current)void showWhenReady('screen_editor_ready',{id:context.id},()=>alive)
+        .then(()=>{if(alive)shown.current=true;})
+        .catch(e=>{if(alive)setError(String(e));});
+      void(async()=>{
+        const bytes=await invoke<ArrayBuffer|number[]>(full?'screen_editor_background':'screen_editor_image',{id:context.id});
+        if(!alive)return;
+        const data=bytes instanceof ArrayBuffer?bytes:new Uint8Array(bytes);
+        url=URL.createObjectURL(new Blob([data],{type:full?frozenImageType(data):'image/png'}));
+        const image=new Image();image.src=url;await image.decode();
+        if(!alive)return;background.current=image;fullBackground.current=full;draw();
+        const pending=pendingExport.current;
+        if(pending&&!working.current){pendingExport.current=undefined;void exportImage(pending);}
+      })().catch(e=>{if(alive)setError(String(e));});
+      return()=>{alive=false;if(url)URL.revokeObjectURL(url);};
+    }
+    return()=>{alive=false;};
   },[context.id,context.rect?.x,context.rect?.y,context.width,context.height]);
   useEffect(() => {
     draw();

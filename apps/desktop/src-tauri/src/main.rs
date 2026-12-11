@@ -7,6 +7,7 @@ mod permissions;
 mod replay_audio;
 mod encoder_job;
 mod video_trim;
+mod convert;
 mod updates;
 mod update_transport;
 mod audio;
@@ -17,6 +18,7 @@ mod library;
 mod clipboard_events;
 mod native_drag;
 mod library_media;
+mod wallpaper;
 mod video_transcript;
 mod screen_capture;
 mod engine;
@@ -205,6 +207,7 @@ async fn save_settings(
         }
         shortcuts::update(&app, &old.hotkey, &settings.hotkey)?;
         store.put("settings", &settings)?;
+        wallpaper::remove_replaced(&old.app_background_image, &settings.app_background_image);
         health::set_watchdog(&app, settings.watchdog);
         sync_hotkeys(&app);
         local_asr::preload(&settings);
@@ -503,31 +506,18 @@ impl Drop for ThreadBoost {
         }
     }
 }
-/// Asks Windows to trim unreferenced Rust process pages from the working set.
-pub fn trim_process_working_set() {
-    #[cfg(windows)]
-    unsafe {
-        use windows::Win32::System::Threading::GetCurrentProcess;
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn SetProcessWorkingSetSizeEx(
-                hprocess: *mut std::ffi::c_void,
-                dwminimumworkingsetsize: usize,
-                dwmaximumworkingsetsize: usize,
-                flags: u32,
-            ) -> i32;
-        }
-        let _ = SetProcessWorkingSetSizeEx(GetCurrentProcess().0, usize::MAX, usize::MAX, 0);
-    }
-}
+/// Releases caches only. The working set is no longer emptied: that pushed the keyboard
+/// hook, the capture code and its state out of RAM, so on a loaded PC the first Print
+/// Screen after a pause waited on the disk, missed the hook deadline and was lost.
 fn trim_idle_memory(app: &tauri::AppHandle) {
     if let Some(store) = app.try_state::<Store>() {
         store.shrink_memory();
     }
-    trim_process_working_set();
 }
 static MAIN_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
 static RECORDER_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static RECORDER_SHOW_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn schedule_working_set_trim(app: tauri::AppHandle) {
     let generation = MAIN_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -645,6 +635,59 @@ pub(crate) fn set_webview_memory_low(window: &tauri::WebviewWindow, low: bool, s
     #[cfg(not(windows))]
     let _ = (window, low, suspend);
 }
+#[cfg(windows)]
+fn park_recorder_webview(window: &tauri::WebviewWindow, generation: u64, suspend: bool, low: bool) {
+    let current = window.clone();
+    let _ = window.with_webview(move |webview| unsafe {
+        use webview2_com::{
+            Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            },
+            TrySuspendCompletedHandler,
+        };
+        use windows::core::Interface;
+
+        // with_webview runs on the owning UI thread. A timer may have queued this
+        // callback before a new take or a show request reached that thread.
+        let still_parked = || {
+            RECORDER_IDLE_GEN.load(Ordering::SeqCst) == generation
+                && !RECORDER_SHOW_REQUESTED.load(Ordering::SeqCst)
+                && !floating_window::on_screen(&current)
+                && !engine::take_active(current.app_handle())
+        };
+        if !still_parked() {
+            return;
+        }
+        let controller = webview.controller();
+        if controller.SetIsVisible(false).is_err() || !suspend {
+            return;
+        }
+        let Ok(core) = controller.CoreWebView2() else { return; };
+        if low {
+            if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
+                let _ = v19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+            }
+        }
+        if !still_parked() {
+            return;
+        }
+        if let Ok(v3) = core.cast::<ICoreWebView2_3>() {
+            let handler = TrySuspendCompletedHandler::create(Box::new(move |_, suspended| {
+                // TrySuspend can finish after a show request resumed WebView2
+                // but before Windows applied its visible region.
+                if suspended && (RECORDER_SHOW_REQUESTED.load(Ordering::SeqCst)
+                    || floating_window::on_screen(&current)
+                    || engine::take_active(current.app_handle()))
+                {
+                    set_webview_visible(&current, true);
+                }
+                Ok(())
+            }));
+            let _ = v3.TrySuspend(&handler);
+        }
+    });
+}
+
 /// Tells WebView2 itself whether the window is visible so `document.hidden`
 /// becomes reliable, Chromium stops compositing, and hidden windows trim RAM.
 pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) {
@@ -652,6 +695,8 @@ pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) 
     if visible {
         health::notify_visible(window.app_handle());
         if label == "recorder" {
+            #[cfg(windows)]
+            RECORDER_SHOW_REQUESTED.store(true, Ordering::SeqCst);
             RECORDER_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
         } else if label == "main" {
             MAIN_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
@@ -680,13 +725,11 @@ pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) 
     }
 
     if label == "recorder" {
+        #[cfg(windows)]
+        RECORDER_SHOW_REQUESTED.store(false, Ordering::SeqCst);
         let generation = RECORDER_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         #[cfg(windows)]
-        {
-            let _ = window.with_webview(move |webview| unsafe {
-                let _ = webview.controller().SetIsVisible(false);
-            });
-        }
+        park_recorder_webview(window, generation, false, false);
         // Suspend recorder after 15s idle (keeping NORMAL memory target for < 40 ms wake);
         // only drop to LOW memory target after 3 minutes of deep idle.
         let app = window.app_handle().clone();
@@ -696,23 +739,9 @@ pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) 
                 return;
             }
             if let Some(w) = app.get_webview_window("recorder") {
-                if !w.is_visible().unwrap_or(true) {
+                if !floating_window::on_screen(&w) {
                     #[cfg(windows)]
-                    {
-                        let _ = w.with_webview(move |webview| unsafe {
-                            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
-                            use webview2_com::TrySuspendCompletedHandler;
-                            use windows::core::Interface;
-                            let controller = webview.controller();
-                            let _ = controller.SetIsVisible(false);
-                            if let Ok(core) = controller.CoreWebView2() {
-                                if let Ok(v3) = core.cast::<ICoreWebView2_3>() {
-                                    let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
-                                    let _ = v3.TrySuspend(&handler);
-                                }
-                            }
-                        });
-                    }
+                    park_recorder_webview(&w, generation, true, false);
                     let trim_app = app.clone();
                     let _ = tauri::async_runtime::spawn_blocking(move || {
                         if RECORDER_IDLE_GEN.load(Ordering::SeqCst) != generation {
@@ -734,10 +763,9 @@ pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) 
             if RECORDER_IDLE_GEN.load(Ordering::SeqCst) != generation {
                 return;
             }
+            #[cfg(windows)]
             if let Some(w) = app.get_webview_window("recorder") {
-                if !w.is_visible().unwrap_or(true) {
-                    set_webview_memory_low(&w, true, true);
-                }
+                park_recorder_webview(&w, generation, true, true);
             }
         });
         return;
@@ -825,25 +853,8 @@ async fn open_recording_details(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn open_import(app: tauri::AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Some(w) = app.get_webview_window("import") {
-            w.show().map_err(|e| e.to_string())?;
-            return w.set_focus().map_err(|e| e.to_string());
-        }
-        tauri::WebviewWindowBuilder::new(
-            &app,
-            "import",
-            tauri::WebviewUrl::App("index.html?view=import".into()),
-        )
-        .title("Whispera - Transcribir audio")
-        .inner_size(480., 430.)
-        .min_inner_size(420., 360.)
-        .build()
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    open_settings(app.clone())?;
+    tauri::Emitter::emit_to(&app, "main", "file-import-open", ()).map_err(|e| e.to_string())
 }
 
 static APP_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -852,6 +863,8 @@ fn main() {
     // A drag helper never opens the profile, registers shortcuts, or starts audio.
     if let Some(code) = native_drag::helper_entry() { std::process::exit(code); }
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol(library_media::IMAGE_SCHEME, library_media::serve_image)
+        .register_asynchronous_uri_scheme_protocol(wallpaper::SCHEME, wallpaper::serve)
         .plugin(tauri_plugin_autostart::Builder::new().app_name("Whispera").args(["--autostart"]).build())
         // A second autostart stays in the tray, but opening Whispera from Start or the
         // desktop while it already runs must show something instead of doing nothing.
@@ -892,7 +905,11 @@ fn main() {
                                 match engine::toggle_dictation(&app) {
                                     Ok(true) => { let _ = show_recorder(app); }
                                     Ok(false) => {}
-                                    Err(e) => app.state::<engine::Engine>().recorder.change(|s| s.error = e),
+                                    Err(e) => {
+                                        // Show why nothing started instead of failing silently.
+                                        app.state::<engine::Engine>().recorder.change(|s| s.error = e);
+                                        let _ = show_recorder(app);
+                                    }
                                 }
                                 return;
                             }
@@ -905,8 +922,12 @@ fn main() {
                                 return;
                             }
                             if cached.image == Some(pressed) {
+                                let entered = std::time::Instant::now();
                                 if let Err(error) = screen::select_image(&app) {
                                     screen::report_image_error(&app, error);
+                                }
+                                if pressed.key == tauri_plugin_global_shortcut::Code::PrintScreen {
+                                    let _ = app.state::<Store>().event(&format!("Impr Pant: ruta global de Windows, select_image respondió a {} ms", entered.elapsed().as_millis()));
                                 }
                                 return;
                             }
@@ -991,10 +1012,12 @@ fn main() {
             engine::watch_recorder(app.handle().clone());
             app.manage(replay::Replay::default());
             app.manage(video_trim::Editors::default());
+            app.manage(convert::Converter::default());
             app.manage(updates::Updates::default());
             updates::start(app.handle());
             health::start(app.handle());
             retention::start(app.handle());
+            tauri::async_runtime::spawn(local_asr::prepare_speech_detector());
             let settings: Settings = app
                 .state::<Store>()
                 .get("settings")
@@ -1025,7 +1048,6 @@ fn main() {
                 }
             });
             app.manage(tray::TrayMenu::default());
-            tray::prewarm(app.handle());
             tauri::tray::TrayIconBuilder::new()
                 .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/cristal/32x32.png"))?)
                 .tooltip("Whispera")
@@ -1068,7 +1090,7 @@ fn main() {
             permissions::platform_permissions, permissions::platform_request_permission,
             replay::replay_preferences, replay::replay_status, replay::replay_create_folder, replay::replay_save_preferences, replay::replay_save,
             video_trim::video_trim_open, video_trim::video_trim_context, video_trim::video_trim_close, video_trim::video_trim_save,
-            tray::tray_menu_state, tray::tray_menu_fit, tray::tray_menu_action,
+            tray::tray_menu_state, tray::tray_menu_ready, tray::tray_menu_fit, tray::tray_menu_action,
             updates::updater_status, updates::updater_check, updates::updater_install,
             library::library_state,
             library::library_collect,
@@ -1149,6 +1171,7 @@ fn main() {
             local_model_cancel,
             local_model_remove,
             save_settings,
+            wallpaper::settings_wallpaper_store,
             read_settings,
             read_history,
             save_transcript,
@@ -1159,6 +1182,9 @@ fn main() {
             read_rules,
             save_api_key,
             transcribe_file,
+            convert::convert_file,
+            convert::cancel_file_conversion,
+            convert::reveal_file_conversion,
             import_legacy,
             import_groq_key,
             open_recorder,
@@ -1182,7 +1208,9 @@ fn main() {
         ])
         .on_window_event(|window, event| {
             if window.label() == "tray-menu" {
-                if let tauri::WindowEvent::Focused(false) = event { let _ = tray::hide(window.app_handle()); }
+                if let tauri::WindowEvent::Focused(focused) = event {
+                    tray::focus_changed(window.app_handle(), *focused);
+                }
                 return;
             }
             if window.label().starts_with("video-trim-") {

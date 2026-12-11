@@ -4,14 +4,23 @@ import '../styles/media-tools.css';
 import VideoTranscript from './VideoTranscript';
 
 const pending = new Map<string, Promise<any>>();
+// Resolved posters render synchronously on remount (tab switches) instead of flashing a placeholder.
+const resolved = new Map<string, any>();
 export function VideoTile({ path }: { path: string }) {
-  const [metadata, setMetadata] = useState<any>();
+  const [metadata, setMetadata] = useState<any>(() => resolved.get(path));
   const native = (window as any).__TAURI_INTERNALS__;
   useEffect(() => {
     let active = true;
     if (native) {
+      const known = resolved.get(path);
+      if (known) { setMetadata(known); return; }
       if (!pending.has(path)) pending.set(path, native.invoke('library_media_info', { path }).catch(() => null));
-      pending.get(path)!.then(value => { if (active && value) setMetadata({ ...value, poster: native.convertFileSrc(value.previewPath, 'asset') }); });
+      pending.get(path)!.then(value => {
+        if (!value) return;
+        const next = { ...value, poster: native.convertFileSrc(value.previewPath, 'asset') };
+        resolved.set(path, next);
+        if (active) setMetadata(next);
+      });
     }
     return () => { active = false; };
   }, [path]);

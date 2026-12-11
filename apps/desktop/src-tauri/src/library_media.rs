@@ -2,7 +2,7 @@ use crate::{library, storage::Store};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::Cursor,
     path::{Path, PathBuf},
@@ -97,24 +97,84 @@ pub fn is_video(path: &Path) -> bool {
     )
 }
 fn authorized(app: &tauri::AppHandle, path: &Path) -> Result<(), String> {
-    if !path.is_file() {
-        return Err("Archivo fuera de la biblioteca".into());
-    }
-    let key = path.to_string_lossy();
-    if let Ok(guard) = authorized_cache().lock() {
-        if guard.as_ref().is_some_and(|set| set.contains(key.as_ref())) {
-            return Ok(());
-        }
-    }
-    let items = library::rows(&app.state::<Store>())?;
-    sync_authorized(&items);
-    if let Ok(guard) = authorized_cache().lock() {
-        if guard.as_ref().is_some_and(|set| set.contains(key.as_ref())) {
-            return Ok(());
-        }
-    }
-    Err("Archivo fuera de la biblioteca".into())
+    check_authorized(app, path).map(|_| ())
 }
+
+fn check_authorized(app: &tauri::AppHandle, path: &Path) -> Result<std::sync::MutexGuard<'static, Option<HashSet<String>>>, String> {
+    let guard = authorized_cache().lock().map_err(|_| "Biblioteca ocupada")?;
+    let found = match guard.as_ref() {
+        Some(live) => live.contains(path.to_string_lossy().as_ref()),
+        None => library::rows(&app.state::<Store>())?.iter()
+            .any(|item| library::paths(&item["data"]).iter().any(|source| source == path)),
+    };
+    if found && path.is_file() { Ok(guard) } else { Err("Archivo fuera de la biblioteca".into()) }
+}
+pub(crate) const IMAGE_SCHEME: &str = "whispera-image";
+
+pub(crate) fn image_mime(ext: &str) -> Option<&'static str> {
+    Some(match ext.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "tif" | "tiff" => "image/tiff",
+        _ => return None,
+    })
+}
+
+fn decode_image_request(uri_path: &str) -> Option<(PathBuf, bool)> {
+    // Tauri's convertFileSrc encodes the entire argument into the URL path.
+    let encoded = uri_path.strip_prefix('/')?;
+    if encoded.is_empty() || encoded.contains(['/', '&', '+', '#', '?']) {
+        return None;
+    }
+    let url = tauri::Url::parse(&format!("http://localhost/?file={encoded}")).ok()?;
+    let (_, value) = url.query_pairs().next()?;
+    let thumb = value.starts_with("thumbnail:");
+    let source = PathBuf::from(value.strip_prefix("thumbnail:").unwrap_or(&value));
+    source.is_absolute().then_some((source, thumb))
+}
+
+pub(crate) fn serve_image(
+    context: tauri::UriSchemeContext<'_, tauri::Wry>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    use tauri::http::{Method, Response, StatusCode};
+    let allowed = library::is_library_view(context.webview_label()) && request.method() == Method::GET;
+    let app = context.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = (|| {
+            if !allowed { return None; }
+            let (source, thumb) = decode_image_request(request.uri().path())?;
+            let mime = image_mime(source.extension()?.to_str()?)?;
+            authorized(&app, &source).ok()?;
+            let (file, mime) = if thumb {
+                (cache_path_in(PREVIEWS_DIR.get()?, &source).ok()?, "image/png")
+            } else {
+                (source.clone(), mime)
+            };
+            let bytes = fs::read(file).ok()?;
+            let _live = check_authorized(&app, &source).ok()?;
+            Some((mime, bytes))
+        })();
+        let response = Response::builder()
+            .header("Cache-Control", "no-store")
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Content-Security-Policy", "sandbox; default-src 'none'")
+            .header("X-Content-Type-Options", "nosniff");
+        let response = match result {
+            Some((mime, bytes)) => response.header("Content-Type", mime).body(bytes),
+            None => response.status(StatusCode::NOT_FOUND).body(Vec::new()),
+        };
+        responder.respond(response.unwrap_or_default());
+    });
+}
+
 pub(crate) fn duration(stderr: &str) -> Option<f64> {
     let time = stderr.split("Duration: ").nth(1)?.split(',').next()?;
     let parts: Vec<f64> = time
@@ -124,45 +184,214 @@ pub(crate) fn duration(stderr: &str) -> Option<f64> {
         .ok()?;
     (parts.len() == 3).then(|| parts[0] * 3600. + parts[1] * 60. + parts[2])
 }
-fn cache_path(app: &tauri::AppHandle, path: &Path) -> Result<PathBuf, String> {
+fn previews_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("media-previews"))
+}
+static PREVIEWS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn initialize_cache(app: &tauri::AppHandle) {
+    if let Ok(dir) = previews_dir(app) {
+        let _ = PREVIEWS_DIR.set(dir);
+    }
+}
+
+pub(crate) fn remove_source_preview(source: &Path) {
+    let Some(dir) = PREVIEWS_DIR.get().filter(|dir| library::is_managed_directory(dir)) else { return; };
+    if let Ok(poster) = cache_path_in(dir, source) {
+        let _ = fs::remove_file(poster.with_extension("json"));
+        let _ = fs::remove_file(poster);
+    }
+}
+
+pub(crate) fn prune_previews(items: &[Value]) {
+    let Some(dir) = PREVIEWS_DIR.get().filter(|dir| library::is_managed_directory(dir)) else { return; };
+    let live: HashSet<_> = items.iter()
+        .flat_map(|item| library::paths(&item["data"]))
+        .filter_map(|source| cache_path_in(dir, &source).ok())
+        .collect();
+    if let Ok(mut state) = thumbnails().lock() {
+        state.pending.retain(|poster| live.contains(poster));
+        state.failures.retain(|poster, _| live.contains(poster));
+        state.queue.retain(|(_, poster)| live.contains(poster));
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_cached = path.extension().is_some_and(|ext| ext == "png" || ext == "json")
+            && path.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| {
+                !stem.is_empty() && stem.len() <= 16 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
+            });
+        if is_cached && !live.contains(&path.with_extension("png")) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+struct StagedPoster(PathBuf);
+
+impl Drop for StagedPoster {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn cache_path_in(dir: &Path, path: &Path) -> Result<PathBuf, String> {
     use std::hash::{Hash, Hasher};
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut hash);
     meta.len().hash(&mut hash);
     meta.modified().ok().hash(&mut hash);
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("media-previews");
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join(format!("{:x}.png", hash.finish())))
 }
-pub(crate) fn info(app: &tauri::AppHandle, path: &Path) -> Result<Value, String> {
-    authorized(app, path)?;
-    app.asset_protocol_scope()
-        .allow_file(path)
-        .map_err(|e| e.to_string())?;
-    let poster = cache_path(app, path)?;
-    let metadata = poster.with_extension("json");
-    // Fast path: cached previews never wait on another video's ffmpeg run.
-    if poster.exists() && metadata.exists() {
-        if let Ok(bytes) = fs::read(&metadata) {
-            if let Ok(result) = serde_json::from_slice::<Value>(&bytes) {
-                app.asset_protocol_scope()
-                    .allow_file(&poster)
-                    .map_err(|e| e.to_string())?;
-                return Ok(result);
+fn cache_path(app: &tauri::AppHandle, path: &Path) -> Result<PathBuf, String> {
+    let dir = previews_dir(app)?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    cache_path_in(&dir, path)
+}
+
+#[derive(Default)]
+struct Thumbnails {
+    /// Cache versions already requested this session (failures are not retried in a loop).
+    pending: HashSet<PathBuf>,
+    failures: HashMap<PathBuf, u8>,
+    queue: std::collections::VecDeque<(PathBuf, PathBuf)>,
+    working: bool,
+}
+impl Thumbnails {
+    fn request(&mut self, poster: &Path) -> bool {
+        self.failures.get(poster).copied().unwrap_or_default() < MAX_THUMBNAIL_ATTEMPTS
+            && self.pending.insert(poster.to_owned())
+    }
+
+    fn complete(&mut self, poster: PathBuf, success: bool) {
+        if self.pending.remove(&poster) {
+            if success {
+                self.failures.remove(&poster);
+            } else {
+                *self.failures.entry(poster).or_default() += 1;
             }
         }
     }
+}
+
+const MAX_THUMBNAIL_ATTEMPTS: u8 = 3;
+static THUMBNAILS: OnceLock<Mutex<Thumbnails>> = OnceLock::new();
+fn thumbnails() -> &'static Mutex<Thumbnails> {
+    THUMBNAILS.get_or_init(|| Mutex::new(Thumbnails::default()))
+}
+/// Adds `thumb` (a bounded 480x320 copy) to image cards so the shelf never decodes
+/// full-resolution screenshots when it opens or switches tabs. Cards without a cached
+/// thumbnail keep the full image and are queued for one background worker.
+pub(crate) fn attach_thumbnails(app: &tauri::AppHandle, items: &mut [Value]) {
+    let Ok(dir) = previews_dir(app) else { return; };
+    let mut missing = Vec::new();
+    {
+        let Ok(mut state) = thumbnails().lock() else { return; };
+        let mut attach = |data: &mut Value| {
+            let Some(source) = data["imageId"].as_str().map(PathBuf::from) else { return; };
+            let Ok(poster) = cache_path_in(&dir, &source) else { return; };
+            if poster.is_file() && poster.with_extension("json").is_file() {
+                data["thumb"] = json!(poster);
+            } else if state.request(&poster) {
+                missing.push((source, poster));
+            }
+        };
+        for item in items.iter_mut() {
+            let data = &mut item["data"];
+            if data["kind"] == "image" {
+                attach(data);
+            } else if data["kind"] == "image-collection" {
+                if let Some(images) = data["images"].as_array_mut() {
+                    images.iter_mut().for_each(&mut attach);
+                }
+            }
+        }
+    }
+    queue_thumbnails(app, missing);
+}
+/// Generates card thumbnails one at a time, off the open path. Once the batch is done the
+/// library revision changes so the next snapshot carries `thumb`.
+fn queue_thumbnails(app: &tauri::AppHandle, sources: Vec<(PathBuf, PathBuf)>) {
+    if sources.is_empty() {
+        return;
+    }
+    let Ok(mut state) = thumbnails().lock() else { return; };
+    state.queue.extend(sources);
+    if state.working {
+        return;
+    }
+    state.working = true;
+    drop(state);
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("whispera-library-thumbs".into())
+        .spawn(move || {
+            let mut generated = false;
+            loop {
+                let next = match thumbnails().lock() {
+                    Ok(mut state) => {
+                        if !app.state::<library::Library>().is_open_requested() {
+                            while let Some((_, poster)) = state.queue.pop_front() {
+                                state.pending.remove(&poster);
+                            }
+                        }
+                        match state.queue.pop_front() {
+                            Some(next) => next,
+                            None => {
+                                state.working = false;
+                                break;
+                            }
+                        }
+                    },
+                    Err(_) => break,
+                };
+                let (source, poster) = next;
+                let success = !is_video(&source) && info(&app, &source).is_ok();
+                generated |= success;
+                if let Ok(mut state) = thumbnails().lock() {
+                    state.complete(poster, success);
+                }
+            }
+            if generated {
+                library::thumbnails_ready(&app);
+            }
+        });
+    if spawned.is_err() {
+        if let Ok(mut state) = thumbnails().lock() {
+            while let Some((_, poster)) = state.queue.pop_front() {
+                state.pending.remove(&poster);
+            }
+            state.working = false;
+        }
+    }
+}
+pub(crate) fn info(app: &tauri::AppHandle, path: &Path) -> Result<Value, String> {
+    authorized(app, path)?;
+    let poster = cache_path(app, path)?;
+    let metadata = poster.with_extension("json");
+    let cached = || -> Result<Option<Value>, String> {
+        let _live = check_authorized(app, path)?;
+        let Some(value) = fs::read(&metadata).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .filter(|_| poster.is_file()) else { return Ok(None); };
+        if is_video(path) {
+            app.asset_protocol_scope().allow_file(&poster).map_err(|e| e.to_string())?;
+        }
+        Ok(Some(value))
+    };
+    if let Some(result) = cached()? {
+        return Ok(result);
+    }
     let _permit = acquire_preview(poster.clone())?;
-    let result = if poster.exists() && metadata.exists() {
-        serde_json::from_slice::<Value>(&fs::read(&metadata).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?
-    } else {
-        if !is_video(path) {
+    if let Some(result) = cached()? {
+        return Ok(result);
+    }
+    let temp = StagedPoster(poster.with_file_name(format!(".preview-{}.png", uuid::Uuid::new_v4())));
+    let result = if !is_video(path) {
             let mut reader = image::ImageReader::open(path).map_err(|e| e.to_string())?;
             let mut limits = image::Limits::default();
             limits.max_image_width = Some(16384);
@@ -173,18 +402,10 @@ pub(crate) fn info(app: &tauri::AppHandle, path: &Path) -> Result<Value, String>
                 .decode()
                 .map_err(|e| e.to_string())?
                 .thumbnail(480, 320)
-                .save(&poster)
+                .save(&temp.0)
                 .map_err(|e| e.to_string())?;
-            let result = json!({"previewPath":poster,"video":false});
-            write_atomic(
-                &metadata,
-                &serde_json::to_vec(&result).map_err(|e| e.to_string())?,
-            )?;
-            app.asset_protocol_scope()
-                .allow_file(&poster)
-                .map_err(|e| e.to_string())?;
-            return Ok(result);
-        }
+            json!({"previewPath":poster,"video":false})
+    } else {
         // FFmpeg is already shipped for recording. Extract one bounded frame, not the whole movie.
         let mut command = Command::new(crate::screen::ffmpeg(app)?);
         #[cfg(windows)]
@@ -203,7 +424,7 @@ pub(crate) fn info(app: &tauri::AppHandle, path: &Path) -> Result<Value, String>
                 "-threads",
                 "1",
             ])
-            .arg(&poster)
+            .arg(&temp.0)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -218,23 +439,27 @@ pub(crate) fn info(app: &tauri::AppHandle, path: &Path) -> Result<Value, String>
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let output = child.wait_with_output().map_err(|e| e.to_string())?;
-        if !output.status.success() || !poster.exists() {
+        if !output.status.success() || !temp.0.exists() {
             return Err("No se pudo generar la miniatura del video".into());
         }
-        let result = json!({"previewPath":poster,"duration":duration(&String::from_utf8_lossy(&output.stderr)),"video":true});
-        write_atomic(
-            &metadata,
-            &serde_json::to_vec(&result).map_err(|e| e.to_string())?,
-        )?;
-        result
+        json!({"previewPath":poster,"duration":duration(&String::from_utf8_lossy(&output.stderr)),"video":true})
     };
-    app.asset_protocol_scope()
-        .allow_file(&poster)
-        .map_err(|e| e.to_string())?;
+    // Publish under the same authorization lock the row writer updates before
+    // pruning. An in-flight decoder cannot recreate a removed item's poster.
+    let _live = check_authorized(app, path)?;
+    if cache_path_in(poster.parent().ok_or("Carpeta de miniaturas invalida")?, path)? != poster {
+        return Err("El archivo cambio mientras se generaba su miniatura".into());
+    }
+    fs::rename(&temp.0, &poster).map_err(|e| e.to_string())?;
+    write_atomic(&metadata, &serde_json::to_vec(&result).map_err(|e| e.to_string())?)?;
+    if is_video(path) {
+        app.asset_protocol_scope().allow_file(&poster).map_err(|e| e.to_string())?;
+    }
     Ok(result)
 }
 #[tauri::command]
-pub async fn library_media_info(app: tauri::AppHandle, path: String) -> Result<Value, String> {
+pub async fn library_media_info(app: tauri::AppHandle, window: tauri::WebviewWindow, path: String) -> Result<Value, String> {
+    library::require_library_view(&window)?;
     tauri::async_runtime::spawn_blocking(move || info(&app, Path::new(&path)))
         .await
         .map_err(|e| e.to_string())?
@@ -280,17 +505,12 @@ pub(crate) fn open(app: &tauri::AppHandle, id: &str, mode: &str) -> Result<(), S
     if mode != "canvas" {
         return Err("Vista invalida".into());
     }
-    let item = library::rows(&app.state::<Store>())?
-        .into_iter()
-        .find(|i| i["id"] == id)
-        .ok_or("Elemento inexistente")?;
-    let paths = library::paths(&item["data"]);
+    if !library::rows(&app.state::<Store>())?.iter().any(|item| item["id"] == id) {
+        return Err("Elemento inexistente".into());
+    }
     // Non-image cards open an empty composition; the renderer offers library images.
     let label = format!("media-{mode}-{}", uuid::Uuid::new_v4());
     let (width, height): (f64, f64) = (1040., 720.);
-    for path in paths {
-        let _ = app.asset_protocol_scope().allow_file(path);
-    }
     let window = WebviewWindowBuilder::new(
         app,
         &label,
@@ -478,6 +698,31 @@ pub async fn library_media_export(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_thumbnails_retry_without_overlapping_or_repeating_forever() {
+        let mut queue = Thumbnails::default();
+        let poster = PathBuf::from("preview.png");
+        for _ in 0..MAX_THUMBNAIL_ATTEMPTS {
+            assert!(queue.request(&poster));
+            assert!(!queue.request(&poster));
+            queue.complete(poster.clone(), false);
+        }
+        assert!(!queue.request(&poster));
+    }
+
+    #[test]
+    fn image_scheme_decodes_one_absolute_source_for_original_and_thumbnail() {
+        let (encoded, local) = if cfg!(windows) {
+            ("C%3A%5CPruebas%5Ca%20%26%20%C3%B1.png", "C:\\Pruebas\\a & \u{00f1}.png")
+        } else {
+            ("%2FPruebas%2Fa%20%26%20%C3%B1.png", "/Pruebas/a & \u{00f1}.png")
+        };
+        assert_eq!(decode_image_request(&format!("/{encoded}")), Some((local.into(), false)));
+        assert_eq!(decode_image_request(&format!("/thumbnail%3A{encoded}")), Some((local.into(), true)));
+        assert!(decode_image_request("/relative.png").is_none());
+        assert!(decode_image_request(&format!("/{encoded}&file=otro.png")).is_none());
+    }
     #[test]
     fn parse_video_duration() {
         assert_eq!(duration("Duration: 01:02:03.45, start"), Some(3723.45));
